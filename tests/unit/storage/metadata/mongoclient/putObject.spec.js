@@ -25,6 +25,18 @@ const { default: ObjectMD } = require('../../../../../lib/models/ObjectMD');
 const DummyRequestLogger = require('../../../helpers').DummyRequestLogger;
 const { makeOtelHelpers } = require('../otelMockHelpers');
 
+// What the mark-as-deleted operation ends up writing on `value`, whatever
+// order its stages are in.
+const markPipeline = ops => ops[0].updateOne.update;
+const markedFields = ops =>
+    Object.assign(
+        {},
+        ...markPipeline(ops).flatMap(stage =>
+            stage.$set ? stage.$set.value.$mergeObjects.filter(operand => typeof operand === 'object') : [],
+        ),
+    );
+const unsetFields = ops => markPipeline(ops).flatMap(stage => stage.$unset || []);
+
 const log = new DummyRequestLogger();
 const otel = makeOtelHelpers({
     active: mockOtelActive,
@@ -1004,10 +1016,10 @@ describe('MongoClientInterface:putObject trace-context plumbing', () => {
 // putObjectNoVerWithOplogUpdate is reached on the archived-object replace
 // path (cloudserver sets params.needOplogUpdate with originOp
 // 's3:ReplaceArchivedObject'). It bulkWrites two oplog entries: a
-// tombstone of the loaded existing object (consumed by downstream
-// cleanup workers) and the new value. Both need traceContext so
-// consumers reading either oplog event can correlate to the originating
-// S3 request.
+// tombstone of the existing object (consumed by downstream cleanup
+// workers) and the new value. Both need traceContext so consumers
+// reading either oplog event can correlate to the originating S3
+// request.
 describe('MongoClientInterface:putObjectNoVerWithOplogUpdate trace-context plumbing', () => {
     let client;
     let collection;
@@ -1021,17 +1033,9 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate trace-context plumb
         otel.resetMocks();
         bulkWriteArg = null;
         collection = {
-            findOneAndUpdate: sinon.stub().callsFake(() =>
-                Promise.resolve({
-                    value: {
-                        key: 'existing',
-                        traceContext: { traceparent: 'stale-prior-trace' },
-                    },
-                }),
-            ),
             bulkWrite: sinon.stub().callsFake(ops => {
                 bulkWriteArg = ops;
-                return Promise.resolve({ ok: 1 });
+                return Promise.resolve({ ok: 1, matchedCount: 2, modifiedCount: 2 });
             }),
         };
     });
@@ -1052,8 +1056,7 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate trace-context plumb
             err => {
                 assert.ifError(err);
                 assert.ok(bulkWriteArg, 'bulkWrite was called');
-                const tombstone = bulkWriteArg[0].updateOne.update.$set.value;
-                assert.deepStrictEqual(tombstone.traceContext, { traceparent: otel.TRACEPARENT });
+                assert.deepStrictEqual(markedFields(bulkWriteArg).traceContext, { traceparent: otel.TRACEPARENT });
                 done();
             },
         );
@@ -1070,8 +1073,69 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate trace-context plumb
             log,
             err => {
                 assert.ifError(err);
-                const tombstone = bulkWriteArg[0].updateOne.update.$set.value;
-                assert.strictEqual(tombstone.traceContext, undefined);
+                assert.strictEqual(markedFields(bulkWriteArg).traceContext, undefined);
+                assert.ok(unsetFields(bulkWriteArg).includes('value.traceContext'));
+                done();
+            },
+        );
+    });
+});
+
+describe('MongoClientInterface:putObjectNoVerWithOplogUpdate', () => {
+    let client;
+    let collection;
+    let bulkWriteArg;
+
+    beforeAll(() => {
+        client = new MongoClientInterface({});
+    });
+
+    beforeEach(() => {
+        otel.resetMocks();
+        otel.deactivateSpan();
+        bulkWriteArg = null;
+        collection = {
+            bulkWrite: sinon.stub().callsFake(ops => {
+                bulkWriteArg = ops;
+                return Promise.resolve({ ok: 1, matchedCount: 2, modifiedCount: 2 });
+            }),
+        };
+    });
+
+    afterEach(() => {
+        sinon.restore();
+    });
+
+    it('writes the new value over the object it marked', done => {
+        client.putObjectNoVerWithOplogUpdate(
+            collection,
+            'bucket',
+            'example',
+            { key: 'replacement' },
+            { vFormat: 'v0', originOp: 's3:ReplaceArchivedObject' },
+            log,
+            err => {
+                assert.ifError(err);
+                const put = bulkWriteArg[1].updateOne;
+                assert.strictEqual(put.upsert, false);
+                assert.strictEqual(put.filter['value.deleted'], markedFields(bulkWriteArg).deleted);
+                assert.deepStrictEqual(put.update.$set.value, { key: 'replacement' });
+                done();
+            },
+        );
+    });
+
+    it('fails without creating anything when there is no object to mark', done => {
+        collection.bulkWrite = sinon.stub().resolves({ ok: 1, matchedCount: 0, modifiedCount: 0, upsertedCount: 0 });
+        client.putObjectNoVerWithOplogUpdate(
+            collection,
+            'bucket',
+            'example',
+            { key: 'replacement' },
+            { vFormat: 'v0', originOp: 's3:ReplaceArchivedObject' },
+            log,
+            err => {
+                assert.strictEqual(err.is.InternalError, true);
                 done();
             },
         );

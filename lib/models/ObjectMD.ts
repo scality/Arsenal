@@ -111,8 +111,9 @@ export type ObjectMDData = {
     // Deletion flag
     // Used for keeping object metadata in the oplog event
     // In case of a deletion the flag is first updated before
-    // deleting the object
-    'deleted'?: boolean;
+    // deleting the object. It holds a token unique to the request
+    // that marked the object; older versions wrote `true`.
+    'deleted'?: boolean | string;
     // PHD flag indicates whether the object is a temporary placeholder.
     // This is the case when the latest version of an object gets deleted
     // the master is set as a placeholder and gets updated with the new latest
