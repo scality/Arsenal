@@ -148,6 +148,28 @@ function markObjectDeletedOperation(
     };
 }
 
+/**
+ * Builds the BucketInfo out of a metastore document: quota and Veeam capacity
+ * are stored as Long, and have to be converted back to strings.
+ */
+function bucketInfoFromMetastoreDoc(doc: BucketMetastoreDocument): BucketInfo {
+    const bucketMetadata = {
+        ...doc.value,
+        quotaMax: doc.value.quotaMax?.toString() || '0',
+        capabilities: {
+            ...doc.value.capabilities,
+            VeeamSOSApi: doc.value.capabilities?.VeeamSOSApi && {
+                ...doc.value.capabilities.VeeamSOSApi,
+                // Long values are automatically serialized to strings
+                CapacityInfo:
+                    doc.value.capabilities.VeeamSOSApi.CapacityInfo &&
+                    VeeamCapacityInfo.serialize(doc.value.capabilities.VeeamSOSApi.CapacityInfo),
+            },
+        },
+    };
+    return BucketInfo.fromJson(bucketMetadata);
+}
+
 export type MongoDBClientInterfaceParameters = {
     replicaSetHosts: string;
     writeConcern: string;
@@ -485,10 +507,13 @@ class MongoClientInterface {
         return cb();
     }
 
+    /* mongo has a problem with .. in collection names */
+    getCollectionName(name: string): string {
+        return name === constants.usersBucket ? USERSBUCKET : name;
+    }
+
     getCollection<T extends Document>(name): Collection<T> {
-        /* mongo has a problem with .. in collection names */
-        const newName = name === constants.usersBucket ? USERSBUCKET : name;
-        return this.db!.collection<T>(newName);
+        return this.db!.collection<T>(this.getCollectionName(name));
     }
 
     /**
@@ -627,21 +652,7 @@ class MongoClientInterface {
                 if (!doc) {
                     return cb(errors.NoSuchBucket);
                 }
-                const bucketMetadata = {
-                    ...doc.value,
-                    quotaMax: doc.value.quotaMax?.toString() || '0',
-                    capabilities: {
-                        ...doc.value.capabilities,
-                        VeeamSOSApi: doc.value.capabilities?.VeeamSOSApi && {
-                            ...doc.value.capabilities.VeeamSOSApi,
-                            // Long values are automatically serialized to strings
-                            CapacityInfo:
-                                doc.value.capabilities.VeeamSOSApi.CapacityInfo &&
-                                VeeamCapacityInfo.serialize(doc.value.capabilities.VeeamSOSApi.CapacityInfo),
-                        },
-                    },
-                };
-                return cb(null, BucketInfo.fromJson(bucketMetadata));
+                return cb(null, bucketInfoFromMetastoreDoc(doc));
             })
             .catch(err => {
                 log.error('getBucketAttributes: error getting bucket attributes', { error: err.message });
@@ -684,6 +695,20 @@ class MongoClientInterface {
         return undefined;
     }
 
+    /**
+     * Gets the bucket metadata along with the object metadata, in a single
+     * aggregation joining the bucket collection to the metastore. The object key
+     * format depends on the bucket vFormat, which is only known from the
+     * metastore document itself, so both candidate keys are computed upfront and
+     * the pipeline picks the right one.
+     * @param {String} bucketName bucket name
+     * @param {String} objName object name
+     * @param {object} params params
+     * @param {String} params.versionId version of object (optional)
+     * @param {Object} log logger
+     * @param {Function} cb callback
+     * @return {undefined}
+     */
     getBucketAndObject(
         bucketName: string,
         objName: string,
@@ -691,28 +716,93 @@ class MongoClientInterface {
         log: werelogs.Logger,
         cb: ArsenalCallback<{ bucket: string; obj?: string }>,
     ) {
-        this.getBucketAttributes(bucketName, log, (err, bucket?) => {
-            if (err) {
-                log.error('getBucketAttributes: error getting bucket attributes', { error: err.message });
-                return cb(err);
-            }
-            this.getObject(bucketName, objName, params, log, (err, obj?) => {
-                if (err) {
-                    if (err.is.NoSuchKey) {
-                        return cb(null, {
-                            bucket: BucketInfo.fromObj(bucket).serialize(),
+        const [keyV0, keyV1] = params?.versionId
+            ? [
+                  formatVersionKey(objName, params.versionId, BUCKET_VERSIONS.v0),
+                  formatVersionKey(objName, params.versionId, BUCKET_VERSIONS.v1),
+              ]
+            : [formatMasterKey(objName, BUCKET_VERSIONS.v0), formatMasterKey(objName, BUCKET_VERSIONS.v1)];
+        const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
+
+        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
+        m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
+            { $match: { _id: bucketName } },
+            {
+                $set: {
+                    // $literal, as object keys may start with a $ and would
+                    // otherwise be read as a field path or a variable
+                    objKey: {
+                        $cond: [{ $eq: ['$vFormat', BUCKET_VERSIONS.v1] }, { $literal: keyV1 }, { $literal: keyV0 }],
+                    },
+                },
+            },
+            {
+                $lookup: {
+                    from: this.getCollectionName(bucketName),
+                    localField: 'objKey',
+                    foreignField: '_id',
+                    pipeline: [
+                        {
+                            // filtering out objects flagged for deletion
+                            $match: {
+                                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                                ...nonLocalizedFilter,
+                            },
+                        },
+                    ],
+                    as: 'obj',
+                },
+            },
+        ])
+            .toArray()
+            .then(
+                docs => {
+                    const doc = docs[0];
+                    if (!doc) {
+                        return cb(errors.NoSuchBucket);
+                    }
+                    const vFormat = doc.vFormat || BUCKET_VERSIONS.v0;
+                    // the metastore read gives us the vFormat for free
+                    this.bucketVFormatCache.add(bucketName, vFormat);
+
+                    const bucket = bucketInfoFromMetastoreDoc(doc).serialize();
+                    const objDoc = doc.obj[0];
+                    if (!objDoc && params?.versionId) {
+                        return cb(null, { bucket });
+                    }
+                    // No master found: the object either does not exist, or its
+                    // last version is a delete marker. A PHD master needs to be
+                    // resolved as well, both require a separate lookup.
+                    if (!objDoc || objDoc.value.isPHD) {
+                        const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
+                        // ignore hideNonLocalizedVersions: the master is the latest localized version
+                        return this.getLatestVersion(c, objName, vFormat, log, (err, value?) => {
+                            if (err?.is.NoSuchKey) {
+                                return cb(null, { bucket });
+                            }
+                            if (err) {
+                                log.error('getLatestVersion: getting latest version', {
+                                    bucket: bucketName,
+                                    object: objName,
+                                    error: err.message,
+                                });
+                                return cb(errors.InternalError);
+                            }
+                            return cb(null, { bucket, obj: JSON.stringify(value) });
                         });
                     }
-                    log.error('getObject: error getting object', { error: err.message });
-                    return cb(err);
-                }
-                return cb(null, {
-                    bucket: BucketInfo.fromObj(bucket).serialize(),
-                    obj: JSON.stringify(obj),
-                });
-            });
-            return undefined;
-        });
+                    MongoUtils.unserialize(objDoc.value);
+                    return cb(null, { bucket, obj: JSON.stringify(objDoc.value) });
+                },
+                err => {
+                    log.error('getBucketAndObject: error getting bucket and object', {
+                        bucket: bucketName,
+                        object: objName,
+                        error: err.message,
+                    });
+                    return cb(errors.InternalError);
+                },
+            );
     }
 
     putBucketAttributes(bucketName: string, bucketMD: BucketInfo, log: werelogs.Logger, cb: ArsenalCallback<void>) {
