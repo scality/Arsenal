@@ -1435,7 +1435,7 @@ describe('MongoClientInterface, putObjectNoVerWithOplogUpdate', () => {
         }
     });
 
-    it('should handle findOneAndUpdate error in putObjectNoVerWithOplogUpdate', done => {
+    it('should mark the current object and write the new value in one bulkWrite', done => {
         const objName = 'test-object-oplog';
         const objMD = new ObjectMD()
             .setKey(objName)
@@ -1462,30 +1462,39 @@ describe('MongoClientInterface, putObjectNoVerWithOplogUpdate', () => {
                     return done(err);
                 }
 
-                sandbox.stub(collection, 'findOneAndUpdate').rejects(new Error('Simulated MongoDB error'));
-
+                // the bucket is created with the default key format, which is
+                // what putObject above resolved and wrote the master under
                 const params = {
-                    vFormat: BucketVersioningKeyFormat.v0,
+                    vFormat: BucketVersioningKeyFormat.v1,
                     needOplogUpdate: true,
                     originOp: 'test',
                     conditions: {},
                 };
+                const newMD = new ObjectMD()
+                    .setKey(objName)
+                    .setDataStoreName('us-east-2')
+                    .setContentLength(200)
+                    .setLastModified(new Date());
 
                 return client.putObjectNoVerWithOplogUpdate(
                     collection,
                     bucketName,
                     objName,
-                    objMD.getValue(),
+                    newMD.getValue(),
                     params,
                     logger,
                     err => {
-                        try {
-                            assert(err, 'Expected an error to be returned');
-                            assert.strictEqual(err.code, 500, 'Expected 500 error code');
-                            done();
-                        } catch (assertionError) {
-                            done(assertionError);
+                        if (err) {
+                            return done(err);
                         }
+                        return collection
+                            .findOne({ _id: formatMasterKey(objName, BucketVersioningKeyFormat.v1) })
+                            .then(doc => {
+                                assert.strictEqual(doc.value['content-length'], 200);
+                                assert.strictEqual(doc.value.deleted, undefined);
+                                done();
+                            })
+                            .catch(done);
                     },
                 );
             },
@@ -1519,12 +1528,6 @@ describe('MongoClientInterface, putObjectNoVerWithOplogUpdate', () => {
                     return done(err);
                 }
 
-                sandbox.stub(collection, 'findOneAndUpdate').resolves({
-                    value: {
-                        value: objMD.getValue(),
-                    },
-                });
-
                 sandbox.stub(collection, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
 
                 const params = {
@@ -1555,15 +1558,13 @@ describe('MongoClientInterface, putObjectNoVerWithOplogUpdate', () => {
         );
     });
 
-    it('should handle NoSuchKey error in putObjectNoVerWithOplogUpdate', done => {
+    it('should not create the object when there is none to mark', done => {
         const objName = 'test-object-oplog-nosuchkey';
         const objMD = new ObjectMD()
             .setKey(objName)
             .setDataStoreName('us-east-1')
             .setContentLength(100)
             .setLastModified(new Date());
-
-        sandbox.stub(collection, 'findOneAndUpdate').resolves({ value: null });
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v0,
@@ -1573,13 +1574,14 @@ describe('MongoClientInterface, putObjectNoVerWithOplogUpdate', () => {
         };
 
         client.putObjectNoVerWithOplogUpdate(collection, bucketName, objName, objMD.getValue(), params, logger, err => {
-            try {
-                assert(err, 'Expected an error to be returned');
-                assert.strictEqual(err.code, 500, 'Expected error code to be 500');
-                done();
-            } catch (assertionError) {
-                done(assertionError);
-            }
+            assert.strictEqual(err.is.InternalError, true);
+            return collection
+                .findOne({ _id: formatMasterKey(objName, BucketVersioningKeyFormat.v0) })
+                .then(doc => {
+                    assert.strictEqual(doc, null);
+                    done();
+                })
+                .catch(done);
         });
     });
 });
@@ -2427,17 +2429,6 @@ describe('MongoClientInterface, internalDeleteObject', () => {
 
     it('should handle zero deletedCount in bulkWrite operation', done => {
         const key = 'test-delete-object';
-        const objMD = new ObjectMD()
-            .setKey(key)
-            .setDataStoreName('us-east-1')
-            .setContentLength(100)
-            .setLastModified(new Date());
-
-        sandbox.stub(collection, 'findOneAndUpdate').resolves({
-            value: {
-                value: objMD.getValue(),
-            },
-        });
 
         sandbox.stub(collection, 'bulkWrite').resolves({
             ok: 1,
@@ -2467,90 +2458,14 @@ describe('MongoClientInterface, internalDeleteObject', () => {
         });
     });
 
-    it('should handle failures in bulkWrite operation', done => {
+    it('should return NoSuchKey when the update matches no object', done => {
         const key = 'test-delete-object';
-        const objMD = new ObjectMD()
-            .setKey(key)
-            .setDataStoreName('us-east-1')
-            .setContentLength(100)
-            .setLastModified(new Date());
-
-        sandbox.stub(collection, 'findOneAndUpdate').resolves({
-            value: {
-                value: objMD.getValue(),
-            },
-        });
 
         sandbox.stub(collection, 'bulkWrite').resolves({
-            ok: 0,
+            ok: 1,
             deletedCount: 0,
             matchedCount: 0,
             modifiedCount: 0,
-        });
-
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
-            try {
-                assert(err, 'Expected an error to be returned');
-                assert(err.is.DeleteConflict, 'Expected DeleteConflict error');
-                done();
-            } catch (assertionError) {
-                done(assertionError);
-            }
-        });
-    });
-
-    it('should handle error in bulkWrite operation', done => {
-        const key = 'test-delete-object';
-        const objMD = new ObjectMD()
-            .setKey(key)
-            .setDataStoreName('us-east-1')
-            .setContentLength(100)
-            .setLastModified(new Date());
-
-        sandbox.stub(collection, 'findOneAndUpdate').resolves({
-            value: {
-                value: objMD.getValue(),
-            },
-        });
-
-        sandbox.stub(collection, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
-
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
-            try {
-                assert(err, 'Expected an error to be returned');
-                assert(err.is.InternalError, 'Expected InternalError');
-                done();
-            } catch (assertionError) {
-                done(assertionError);
-            }
-        });
-    });
-
-    it('should handle findOneAndUpdate returning no object', done => {
-        const key = 'test-delete-object';
-
-        sandbox.stub(collection, 'findOneAndUpdate').resolves({
-            value: null,
         });
 
         const params = {
@@ -2574,10 +2489,10 @@ describe('MongoClientInterface, internalDeleteObject', () => {
         });
     });
 
-    it('should handle findOneAndUpdate error', done => {
+    it('should handle error in bulkWrite operation', done => {
         const key = 'test-delete-object';
 
-        sandbox.stub(collection, 'findOneAndUpdate').rejects(new Error('Simulated findOneAndUpdate error'));
+        sandbox.stub(collection, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -2658,17 +2573,6 @@ describe('MongoClientInterface, internalDeleteObject', () => {
 
     it('should successfully delete object when bulkWrite returns proper values', done => {
         const key = 'test-delete-object';
-        const objMD = new ObjectMD()
-            .setKey(key)
-            .setDataStoreName('us-east-1')
-            .setContentLength(100)
-            .setLastModified(new Date());
-
-        sandbox.stub(collection, 'findOneAndUpdate').resolves({
-            value: {
-                value: objMD.getValue(),
-            },
-        });
 
         sandbox.stub(collection, 'bulkWrite').resolves({
             ok: 1,
