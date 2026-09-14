@@ -403,6 +403,27 @@ describe('MongoClientInterface:delObject', () => {
         );
     });
 
+    it('internalDeleteObject:: should leave the data locations out of the marked value', done => {
+        const collection = {
+            bulkWrite: sinon.stub().resolves(deleteResult()),
+        };
+        client.internalDeleteObject(
+            collection,
+            'example-bucket',
+            'example-object',
+            null,
+            null,
+            undefined,
+            undefined,
+            logger,
+            err => {
+                assert.ifError(err);
+                assert.ok(unsetFields(collection.bulkWrite.args[0][0]).includes('value.location'));
+                return done();
+            },
+        );
+    });
+
     it('internalDeleteObject:: should fail with DeleteConflict when the marked object is gone', done => {
         const collection = {
             bulkWrite: sinon.stub().resolves(deleteResult({ deletedCount: 0 })),
@@ -448,7 +469,7 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
         sinon.restore();
     });
 
-    it('sets the given traceContext on the delete tombstone', done => {
+    it('sets the given traceContext on the marked value', done => {
         const traceContext = { traceparent: otel.TRACEPARENT };
         client.internalDeleteObject(collection, 'bucket', 'example', {}, null, undefined, traceContext, logger, err => {
             assert.ifError(err);

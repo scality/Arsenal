@@ -190,9 +190,9 @@ describe('MongoClientInterface::oplog of deletes', () => {
             assert.strictEqual(value.originOp, 's3:ObjectRemoved:Delete');
             assert.strictEqual(value.key, key);
             assert.strictEqual(value['content-length'], 42);
-            assert.deepStrictEqual(value.location, [
-                { key: 'somedatakey', size: 42, start: 0, dataStoreName: 'us-east-1' },
-            ]);
+            assert.strictEqual(value.dataStoreName, 'us-east-1');
+            // data locations are dropped: the caller deletes the data itself
+            assert.strictEqual(value.location, undefined);
 
             assert.strictEqual(deleted.operationType, 'delete');
             assert.strictEqual(entries.length, 2, 'one marked write and one delete');
