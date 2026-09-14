@@ -58,6 +58,34 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  mongodb:
+    name: MongoDB ${{ matrix.mongodb }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Supported MongoDB versions. The rest of the suite only runs on the
+        # version pinned in package.json.
+        mongodb:
+          - 8.0.30
+          - 8.2.12
+          - 8.3.9
+    env:
+      # set for the whole job so that the install hook already fetches the
+      # right binary: downloading it from within a test trips its timeouts
+      MONGOMS_VERSION: ${{ matrix.mongodb }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'yarn'
+      - name: install dependencies
+        run: yarn install --frozen-lockfile --prefer-offline --network-concurrency 1
+      - name: run mongodb functional tests
+        run: yarn ft_test_mongodb
+
   compile:
     name: Compile and upload build artifacts
     needs: test

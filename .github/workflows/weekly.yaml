@@ -1,0 +1,72 @@
+---
+name: weekly
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  # Deletes keep the object metadata in the oplog by relying on how MongoDB logs
+  # an update which reorders the fields of a sub-document, which the server does
+  # not document. Run the mongodb tests against the newest stable release, to
+  # notice a change there before it reaches a supported version.
+  test-mongodb-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'yarn'
+
+      # before the install, so that mongodb-memory-server's postinstall hook
+      # fetches this version rather than the pinned one
+      - name: resolve newest stable mongodb release
+        run: |
+          version=$(curl -fsS https://downloads.mongodb.org/current.json |
+            jq -er '[.versions[]
+                     | select(.production_release and (.development_release | not))
+                     | .version | select(test("-") | not)]
+                    | sort_by(split(".") | map(tonumber)) | last')
+          echo "MONGOMS_VERSION=$version" >> "$GITHUB_ENV"
+          echo "newest stable MongoDB release: $version" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: install dependencies
+        run: yarn install --frozen-lockfile --prefer-offline --network-concurrency 1
+
+      # That hook logs a download error and exits 0, so it cannot tell a release
+      # we are unable to run from a test failure. Start the server once to do so.
+      - name: check mongodb ${{ env.MONGOMS_VERSION }} runs
+        run: |
+          node <<'EOF'
+            const { MongoMemoryServer } = require('mongodb-memory-server');
+            MongoMemoryServer.create()
+              .then(server => server.stop())
+              .catch(err => { console.error(err); process.exit(1); });
+          EOF
+
+      - name: run mongodb functional tests
+        id: tests
+        run: yarn ft_test_mongodb
+
+      - name: report an unusable release
+        if: failure() && steps.tests.outcome == 'skipped'
+        uses: slackapi/slack-github-action@v4
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            channel: "#hippokampoiers"
+            text: "Arsenal could not test the newest MongoDB release: resolving, downloading or starting it failed. <https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|See details>"
+
+      - name: report failing tests
+        if: failure() && steps.tests.outcome == 'failure'
+        uses: slackapi/slack-github-action@v4
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          payload: |
+            channel: "#hippokampoiers"
+            text: "Arsenal mongodb tests fail against MongoDB ${{ env.MONGOMS_VERSION }}. <https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}|See details>"
