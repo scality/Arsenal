@@ -120,8 +120,9 @@ function markObjectDeletedOperation(
             },
             update: [
                 {
-                    // a stored trace context belongs to an earlier request
-                    $unset: 'value.traceContext',
+                    // locations are the bulk of a multipart object and no consumer of the
+                    // event reads them; a stored trace context belongs to an earlier request
+                    $unset: ['value.location', 'value.traceContext'],
                 },
                 {
                     $set: {
