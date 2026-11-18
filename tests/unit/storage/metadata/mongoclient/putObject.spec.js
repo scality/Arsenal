@@ -27,7 +27,7 @@ const { makeOtelHelpers } = require('../otelMockHelpers');
 
 // What the mark-as-deleted operation ends up writing on `value`, whatever
 // order its stages are in.
-const markPipeline = ops => ops[0].updateOne.update;
+const markPipeline = ops => ops[0].update;
 const markedFields = ops =>
     Object.assign(
         {},
@@ -1032,7 +1032,9 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate trace-context plumb
     beforeEach(() => {
         otel.resetMocks();
         bulkWriteArg = null;
-        collection = {
+        // both operations go out as one client-level bulkWrite
+        collection = { namespace: 'metadata.bucket' };
+        client.client = {
             bulkWrite: sinon.stub().callsFake(ops => {
                 bulkWriteArg = ops;
                 return Promise.resolve({ ok: 1, matchedCount: 2, modifiedCount: 2 });
@@ -1094,7 +1096,8 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate', () => {
         otel.resetMocks();
         otel.deactivateSpan();
         bulkWriteArg = null;
-        collection = {
+        collection = { namespace: 'metadata.bucket' };
+        client.client = {
             bulkWrite: sinon.stub().callsFake(ops => {
                 bulkWriteArg = ops;
                 return Promise.resolve({ ok: 1, matchedCount: 2, modifiedCount: 2 });
@@ -1116,7 +1119,8 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate', () => {
             log,
             err => {
                 assert.ifError(err);
-                const put = bulkWriteArg[1].updateOne;
+                const put = bulkWriteArg[1];
+                assert.strictEqual(put.name, 'updateOne');
                 assert.strictEqual(put.upsert, false);
                 assert.strictEqual(put.filter['value.deleted'], markedFields(bulkWriteArg).deleted);
                 assert.deepStrictEqual(put.update.$set.value, { key: 'replacement' });
@@ -1126,7 +1130,7 @@ describe('MongoClientInterface:putObjectNoVerWithOplogUpdate', () => {
     });
 
     it('fails without creating anything when there is no object to mark', done => {
-        collection.bulkWrite = sinon.stub().resolves({ ok: 1, matchedCount: 0, modifiedCount: 0, upsertedCount: 0 });
+        client.client.bulkWrite = sinon.stub().resolves({ ok: 1, matchedCount: 0, modifiedCount: 0, upsertedCount: 0 });
         client.putObjectNoVerWithOplogUpdate(
             collection,
             'bucket',

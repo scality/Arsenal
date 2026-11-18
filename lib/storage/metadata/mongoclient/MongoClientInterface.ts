@@ -32,6 +32,7 @@ import {
     Filter,
     Collection,
     AnyBulkWriteOperation,
+    ClientBulkWriteModel,
     UpdateFilter,
     MongoServerError,
     MongoBulkWriteError,
@@ -97,51 +98,53 @@ function inc(str) {
  * exactly one wins; `token` identifies it, and only the operation carrying that
  * token may then delete or replace the object.
  *
+ * @param namespace collection the object lives in, as `<database>.<collection>`
  * @param key object key
  * @param filter additional query filters
  * @param token unique marker of this request
  * @param originOp origin operation to report to oplog consumers
  * @param traceContext trace context of the request
- * @return ordered-bulkWrite operation
+ * @return bulkWrite operation
  */
 function markObjectDeletedOperation(
+    namespace: string,
     key: string,
     filter: UpdateFilter<ObjectMetastoreDocument>,
     token: string,
     originOp: string,
     traceContext: ObjectMDData['traceContext'],
-): AnyBulkWriteOperation<ObjectMetastoreDocument> {
+): ClientBulkWriteModel<ObjectNamespaces> {
     return {
-        updateOne: {
-            filter: {
-                '_id': key,
-                'value.deleted': { $in: [null, false] },
-                ...filter,
+        name: 'updateOne',
+        namespace,
+        filter: {
+            '_id': key,
+            'value.deleted': { $in: [null, false] },
+            ...filter,
+        },
+        update: [
+            {
+                // locations are the bulk of a multipart object and no consumer of the
+                // event reads them; a stored trace context belongs to an earlier request
+                $unset: ['value.location', 'value.traceContext'],
             },
-            update: [
-                {
-                    // locations are the bulk of a multipart object and no consumer of the
-                    // event reads them; a stored trace context belongs to an earlier request
-                    $unset: ['value.location', 'value.traceContext'],
-                },
-                {
-                    $set: {
-                        value: {
-                            $mergeObjects: [
-                                // `deleted` set first so that mongo does not reduce the write
-                                // to a diff, which would drop the unmodified fields — i.e. the
-                                // whole metadata — from the oplog entry
-                                { deleted: token },
-                                '$value',
-                                // repeated, as the stored value may carry `deleted: false`
-                                { deleted: token, originOp, ...(traceContext ? { traceContext } : {}) },
-                            ],
-                        },
+            {
+                $set: {
+                    value: {
+                        $mergeObjects: [
+                            // `deleted` set first so that mongo does not reduce the write
+                            // to a diff, which would drop the unmodified fields — i.e. the
+                            // whole metadata — from the oplog entry
+                            { deleted: token },
+                            '$value',
+                            // repeated, as the stored value may carry `deleted: false`
+                            { deleted: token, originOp, ...(traceContext ? { traceContext } : {}) },
+                        ],
                     },
                 },
-            ],
-            upsert: false,
-        },
+            },
+        ],
+        upsert: false,
     };
 }
 
@@ -186,6 +189,8 @@ export interface ObjectMetastoreDocument extends Document {
     _id: string;
     value: ObjectMDData;
 }
+
+export type ObjectNamespaces = Record<string, ObjectMetastoreDocument>;
 
 export type ObjectMDOperationParams = {
     vFormat: string;
@@ -313,7 +318,9 @@ export type ObjectMDStats = {
 class MongoClientInterface {
     private mongoUrl: string;
     private logger: werelogs.Logger;
-    private client: MongoClient | null;
+    // only set once setup() connected; every caller goes through the API, which
+    // cannot be reached before that
+    private client!: MongoClient;
     private db: Db | null;
     private path: string;
     private instanceId: string;
@@ -358,7 +365,6 @@ class MongoClientInterface {
             this.mongoUrl += `&replicaSet=${replicaSet}`;
         }
 
-        this.client = null;
         this.db = null;
         this.adminDb = null;
         this.logger = logger;
@@ -1494,19 +1500,26 @@ class MongoClientInterface {
     ) {
         const key = formatMasterKey(objName, params.vFormat);
         const token = uuidv4();
-        return collection
-            .bulkWrite(
+        return this.client
+            .bulkWrite<ObjectNamespaces>(
                 [
-                    markObjectDeletedOperation(key, {}, token, params.originOp, getActiveTraceContext()),
+                    markObjectDeletedOperation(
+                        collection.namespace,
+                        key,
+                        {},
+                        token,
+                        params.originOp,
+                        getActiveTraceContext(),
+                    ),
                     {
-                        updateOne: {
-                            // only the object this call marked
-                            filter: { '_id': key, 'value.deleted': token },
-                            update: {
-                                $set: { _id: key, value },
-                            },
-                            upsert: false,
+                        name: 'updateOne',
+                        namespace: collection.namespace,
+                        // only the object this call marked
+                        filter: { '_id': key, 'value.deleted': token },
+                        update: {
+                            $set: { _id: key, value },
                         },
+                        upsert: false,
                     },
                 ],
                 { ordered: true },
@@ -2415,13 +2428,15 @@ class MongoClientInterface {
         }
 
         const token = uuidv4();
-        return collection
-            .bulkWrite(
+        return this.client
+            .bulkWrite<ObjectNamespaces>(
                 [
-                    markObjectDeletedOperation(key, filter, token, originOp, traceContext),
+                    markObjectDeletedOperation(collection.namespace, key, filter, token, originOp, traceContext),
                     {
+                        name: 'deleteOne',
+                        namespace: collection.namespace,
                         // only the object this call marked
-                        deleteOne: { filter: { '_id': key, 'value.deleted': token, ...filter } },
+                        filter: { '_id': key, 'value.deleted': token, ...filter },
                     },
                 ],
                 { ordered: true },

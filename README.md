@@ -8,10 +8,17 @@ Common utilities for the S3 project components
 Within this repository, you will be able to find the shared libraries for the
 multiple components making up the whole Project.
 
+- [Requirements](#requirements)
 - [Guidelines](#guidelines)
 - [Shuffle](#shuffle) to shuffle an array.
 - [Errors](#errors) load an object of errors instances.
     - [errors/arsenalErrors.json](errors/arsenalErrors.json)
+
+## Requirements
+
+The MongoDB metadata backend requires **MongoDB 8.0 or later**: deletes mark
+and remove the object in a single `bulkWrite` command, which earlier servers do
+not have.
 
 ## Guidelines
 

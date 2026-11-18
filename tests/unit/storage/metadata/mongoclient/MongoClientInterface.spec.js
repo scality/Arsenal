@@ -1528,7 +1528,7 @@ describe('MongoClientInterface, putObjectNoVerWithOplogUpdate', () => {
                     return done(err);
                 }
 
-                sandbox.stub(collection, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
+                sandbox.stub(client.client, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
 
                 const params = {
                     vFormat: BucketVersioningKeyFormat.v0,
@@ -2430,7 +2430,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
     it('should handle zero deletedCount in bulkWrite operation', done => {
         const key = 'test-delete-object';
 
-        sandbox.stub(collection, 'bulkWrite').resolves({
+        sandbox.stub(client.client, 'bulkWrite').resolves({
             ok: 1,
             deletedCount: 0,
             matchedCount: 1,
@@ -2461,7 +2461,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
     it('should return NoSuchKey when the update matches no object', done => {
         const key = 'test-delete-object';
 
-        sandbox.stub(collection, 'bulkWrite').resolves({
+        sandbox.stub(client.client, 'bulkWrite').resolves({
             ok: 1,
             deletedCount: 0,
             matchedCount: 0,
@@ -2492,7 +2492,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
     it('should handle error in bulkWrite operation', done => {
         const key = 'test-delete-object';
 
-        sandbox.stub(collection, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
+        sandbox.stub(client.client, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -2574,7 +2574,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
     it('should successfully delete object when bulkWrite returns proper values', done => {
         const key = 'test-delete-object';
 
-        sandbox.stub(collection, 'bulkWrite').resolves({
+        sandbox.stub(client.client, 'bulkWrite').resolves({
             ok: 1,
             deletedCount: 1,
             matchedCount: 1,
