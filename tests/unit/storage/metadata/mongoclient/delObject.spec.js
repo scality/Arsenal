@@ -22,7 +22,7 @@ const { makeOtelHelpers } = require('../otelMockHelpers');
 
 // What the mark-as-deleted operation ends up writing on `value`, whatever
 // order its stages are in.
-const markPipeline = ops => ops[0].updateOne.update;
+const markPipeline = ops => ops[0].update;
 const markedFields = ops =>
     Object.assign(
         {},
@@ -40,6 +40,17 @@ const otel = makeOtelHelpers({
 
 function deleteResult(overrides) {
     return Object.assign({ ok: 1, matchedCount: 1, modifiedCount: 1, deletedCount: 1 }, overrides);
+}
+
+// Mark and delete are sent as one client-level bulkWrite, so the stub belongs
+// on the client; the collection only has to name its namespace.
+const collectionStub = () => ({ namespace: 'metadata.example-bucket' });
+
+function stubBulkWrite(client, behaviour) {
+    const bulkWrite =
+        typeof behaviour === 'function' ? sinon.stub().callsFake(behaviour) : sinon.stub().resolves(behaviour);
+    client.client = { bulkWrite };
+    return bulkWrite;
 }
 
 describe('MongoClientInterface:delObject', () => {
@@ -285,11 +296,9 @@ describe('MongoClientInterface:delObject', () => {
     });
 
     it('internalDeleteObject:: should fail when no object is found', done => {
-        const collection = {
-            bulkWrite: sinon.stub().resolves(deleteResult({ matchedCount: 0, modifiedCount: 0, deletedCount: 0 })),
-        };
+        stubBulkWrite(client, deleteResult({ matchedCount: 0, modifiedCount: 0, deletedCount: 0 }));
         client.internalDeleteObject(
-            collection,
+            collectionStub(),
             'example-bucket',
             'example-object',
             null,
@@ -305,12 +314,10 @@ describe('MongoClientInterface:delObject', () => {
     });
 
     it('internalDeleteObject:: should set correct originOp when', done => {
-        const collection = {
-            bulkWrite: sinon.stub().resolves(deleteResult()),
-        };
+        const bulkWrite = stubBulkWrite(client, deleteResult());
         const originOp = 's3:TestOriginOp:Created';
         client.internalDeleteObject(
-            collection,
+            collectionStub(),
             'example-bucket',
             'example-object',
             {},
@@ -319,7 +326,7 @@ describe('MongoClientInterface:delObject', () => {
             undefined,
             logger,
             () => {
-                assert.deepEqual(markedFields(collection.bulkWrite.args[0][0]).originOp, originOp);
+                assert.deepEqual(markedFields(bulkWrite.args[0][0]).originOp, originOp);
                 return done();
             },
         );
@@ -351,8 +358,8 @@ describe('MongoClientInterface:delObject', () => {
     });
 
     it('internalDeleteObject:: should go through the normal flow if params is null', done => {
-        const bulkWrite = sinon.stub().resolves(deleteResult());
-        const collection = { bulkWrite };
+        const bulkWrite = stubBulkWrite(client, deleteResult());
+        const collection = collectionStub();
         client.internalDeleteObject(
             collection,
             'example-bucket',
@@ -367,24 +374,31 @@ describe('MongoClientInterface:delObject', () => {
                 assert(bulkWrite.calledOnce);
                 const ops = bulkWrite.args[0][0];
                 assert.strictEqual(ops.length, 2);
+                // both operations are sent as one command, against the same collection
+                assert.deepStrictEqual(
+                    ops.map(o => [o.name, o.namespace]),
+                    [
+                        ['updateOne', collection.namespace],
+                        ['deleteOne', collection.namespace],
+                    ],
+                );
                 // the delete only matches the object marked by this call
                 const token = markedFields(ops).deleted;
                 assert.ok(token);
-                assert.strictEqual(ops[1].deleteOne.filter['value.deleted'], token);
+                assert.strictEqual(ops[1].filter['value.deleted'], token);
                 return done();
             },
         );
     });
 
     it('internalDeleteObject:: should get PHD object with versionId', done => {
-        const bulkWrite = sinon.stub().resolves(deleteResult());
-        const collection = { bulkWrite };
+        const bulkWrite = stubBulkWrite(client, deleteResult());
         const filter = {
             'value.isPHD': true,
             'value.versionId': '1234',
         };
         client.internalDeleteObject(
-            collection,
+            collectionStub(),
             'example-bucket',
             'example-object',
             filter,
@@ -395,20 +409,18 @@ describe('MongoClientInterface:delObject', () => {
             err => {
                 assert.ifError(err);
                 const ops = bulkWrite.args[0][0];
-                assert(ops[0].updateOne.filter['value.isPHD']);
-                assert.strictEqual(ops[0].updateOne.filter['value.versionId'], '1234');
-                assert.strictEqual(ops[1].deleteOne.filter['value.versionId'], '1234');
+                assert(ops[0].filter['value.isPHD']);
+                assert.strictEqual(ops[0].filter['value.versionId'], '1234');
+                assert.strictEqual(ops[1].filter['value.versionId'], '1234');
                 return done();
             },
         );
     });
 
     it('internalDeleteObject:: should leave the data locations out of the marked value', done => {
-        const collection = {
-            bulkWrite: sinon.stub().resolves(deleteResult()),
-        };
+        const bulkWrite = stubBulkWrite(client, deleteResult());
         client.internalDeleteObject(
-            collection,
+            collectionStub(),
             'example-bucket',
             'example-object',
             null,
@@ -418,18 +430,16 @@ describe('MongoClientInterface:delObject', () => {
             logger,
             err => {
                 assert.ifError(err);
-                assert.ok(unsetFields(collection.bulkWrite.args[0][0]).includes('value.location'));
+                assert.ok(unsetFields(bulkWrite.args[0][0]).includes('value.location'));
                 return done();
             },
         );
     });
 
     it('internalDeleteObject:: should fail with DeleteConflict when the marked object is gone', done => {
-        const collection = {
-            bulkWrite: sinon.stub().resolves(deleteResult({ deletedCount: 0 })),
-        };
+        stubBulkWrite(client, deleteResult({ deletedCount: 0 }));
         client.internalDeleteObject(
-            collection,
+            collectionStub(),
             'example-bucket',
             'example-object',
             null,
@@ -457,12 +467,11 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
     beforeEach(() => {
         otel.resetMocks();
         bulkWriteArg = null;
-        collection = {
-            bulkWrite: sinon.stub().callsFake(ops => {
-                bulkWriteArg = ops;
-                return Promise.resolve(deleteResult());
-            }),
-        };
+        collection = collectionStub();
+        stubBulkWrite(client, ops => {
+            bulkWriteArg = ops;
+            return Promise.resolve(deleteResult());
+        });
     });
 
     afterEach(() => {
@@ -490,9 +499,7 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
     });
 
     it('returns NoSuchKey when target object is not found', done => {
-        collection.bulkWrite = sinon
-            .stub()
-            .callsFake(() => Promise.resolve(deleteResult({ matchedCount: 0, modifiedCount: 0, deletedCount: 0 })));
+        stubBulkWrite(client, deleteResult({ matchedCount: 0, modifiedCount: 0, deletedCount: 0 }));
         client.internalDeleteObject(collection, 'bucket', 'missing', {}, null, undefined, undefined, logger, err => {
             assert.ok(err);
             assert(err.is.NoSuchKey);
@@ -503,7 +510,7 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
     it('deleteObjectVerMaster:: stamps both deletes with the caller originOp', done => {
         const written = [];
         collection.updateOne = sinon.stub().resolves();
-        collection.bulkWrite = sinon.stub().callsFake(ops => {
+        stubBulkWrite(client, ops => {
             written.push(markedFields(ops));
             return Promise.resolve(deleteResult());
         });
@@ -530,7 +537,7 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
         const written = [];
         collection.updateOne = sinon.stub().resolves();
-        collection.bulkWrite = sinon.stub().callsFake(ops => {
+        stubBulkWrite(client, ops => {
             written.push(markedFields(ops));
             return Promise.resolve(deleteResult());
         });
