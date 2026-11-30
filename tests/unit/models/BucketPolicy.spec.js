@@ -99,4 +99,31 @@ describe('BucketPolicy class getBucketPolicy', () => {
         assert.deepStrictEqual(bucketPolicy, newPolicy);
         done();
     });
+
+    const bucketArn = 'arn:aws:s3:::examplebucket';
+    const objectArn = 'arn:aws:s3:::examplebucket/*';
+    [
+        { action: 's3:BypassGovernanceRetention', validResource: objectArn, invalidResource: bucketArn },
+        { action: 's3:PutBucketObjectLockConfiguration', validResource: bucketArn, invalidResource: objectArn },
+        { action: 's3:GetBucketObjectLockConfiguration', validResource: bucketArn, invalidResource: objectArn },
+        {
+            action: 'scality:ListBucketOptionalObjectAttributes',
+            validResource: bucketArn,
+            invalidResource: objectArn,
+        },
+    ].forEach(({ action, validResource, invalidResource }) => {
+        it(`should accept ${action} on ${validResource}`, () => {
+            const newPolicy = createPolicy('Action', action);
+            newPolicy.Statement[0].Resource = validResource;
+            const bucketPolicy = new BucketPolicy(JSON.stringify(newPolicy)).getBucketPolicy();
+            assert.deepStrictEqual(bucketPolicy, newPolicy);
+        });
+
+        it(`should return MalformedPolicy error for ${action} on ${invalidResource}`, () => {
+            const newPolicy = createPolicy('Action', action);
+            newPolicy.Statement[0].Resource = invalidResource;
+            const bucketPolicy = new BucketPolicy(JSON.stringify(newPolicy)).getBucketPolicy();
+            checkErr(bucketPolicy, 'MalformedPolicy', mismatchErr);
+        });
+    });
 });

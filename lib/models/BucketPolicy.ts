@@ -2,6 +2,7 @@ import assert from 'assert';
 import { errorInstances } from '../errors';
 import type { ArsenalError } from '../errors';
 import { validateResourcePolicy } from '../policy/policyValidator';
+import { actionMapBucketLevel, actionMapObjectLevel } from '../policyEvaluator/utils/actionMaps';
 
 /**
  * Format of json policy:
@@ -36,18 +37,19 @@ import { validateResourcePolicy } from '../policy/policyValidator';
  *  }
  */
 
-const objectActions = [
-    's3:AbortMultipartUpload',
-    's3:DeleteObject',
-    's3:DeleteObjectTagging',
-    's3:GetObject',
-    's3:GetObjectAcl',
-    's3:GetObjectTagging',
-    's3:ListMultipartUploadParts',
-    's3:PutObject',
-    's3:PutObjectAcl',
-    's3:PutObjectTagging',
-];
+const bucketLevelActions = new Set<string>(Object.values(actionMapBucketLevel));
+const objectLevelActions = new Set<string>(Object.values(actionMapObjectLevel));
+
+function isObjectAction(action: string): boolean {
+    if (objectLevelActions.has(action)) {
+        return true;
+    }
+    if (bucketLevelActions.has(action)) {
+        return false;
+    }
+    // Unknown actions and wildcards are classified by their name
+    return action.includes('Object');
+}
 
 export type BucketPolicyMetadata = {
     Id?: string;
@@ -121,7 +123,7 @@ export default class BucketPolicy {
         const invalid = this.policy?.Statement.every((s: any) => {
             const actions: string[] = typeof s.Action === 'string' ? [s.Action] : s.Action;
             const resources: string[] = typeof s.Resource === 'string' ? [s.Resource] : s.Resource;
-            const objectAction = actions.some(a => a.includes('Object') || objectActions.includes(a));
+            const objectAction = actions.some(isObjectAction);
             // wildcardObjectAction checks for actions such as 's3:*' or
             // 's3:Put*' but will return false for actions such as
             // 's3:PutBucket*'
