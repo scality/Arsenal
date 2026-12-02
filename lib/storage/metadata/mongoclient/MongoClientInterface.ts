@@ -199,7 +199,6 @@ export type ObjectMDOperationParams = {
     versioning: boolean;
     needOplogUpdate: boolean;
     originOp: string;
-    doesNotNeedOpogUpdate?: boolean;
     conditions: any;
     hideNonLocalizedVersions?: boolean;
 };
@@ -2389,44 +2388,6 @@ class MongoClientInterface {
         log: werelogs.Logger,
         cb: ArsenalCallback<unknown>,
     ) {
-        // filter used when deleting object
-        const deleteFilter = Object.assign(
-            {
-                _id: key,
-            },
-            filter,
-        );
-
-        if (params && params.doesNotNeedOpogUpdate) {
-            // If flag is true, directly delete object
-            return collection
-                .deleteOne(deleteFilter)
-                .then(result => {
-                    // In case of race conditions (e.g. two concurrent deletes), or invalid state
-                    // (e.g. object is already deleted), the result.deletedCount will be 0
-                    // without error, and we need to catch it because the API might continue and
-                    // delete the actual data, leading to an invalid state, where MongoDB references
-                    // and object not in the data layers anymore.
-                    if (!result || result?.deletedCount != 1) {
-                        log.debug('internalDeleteObject: object not found or already deleted', {
-                            bucket: bucketName,
-                            object: key,
-                        });
-                        return cb(errors.NoSuchKey);
-                    }
-                    return cb(null, undefined);
-                })
-                .catch(err => {
-                    log.error('internalDeleteObject: error deleting object', {
-                        bucket: bucketName,
-                        object: key,
-                        error: err.message,
-                    });
-                    // wrong error type in "no found" case
-                    return cb(errors.InternalError);
-                });
-        }
-
         const token = uuidv4();
         return this.client
             .bulkWrite<ObjectNamespaces>(
