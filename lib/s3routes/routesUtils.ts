@@ -1040,12 +1040,12 @@ export function getNamesFromReq(request: http.IncomingMessage, pathname: string,
     if (bucketNameFromHost) {
         resources.bucket = bucketNameFromHost;
         const bucketNameLength = bucketNameFromHost.length;
-        resources.host = fullHost?.slice(bucketNameLength + 1);
+        resources.host = fullHost?.slice(bucketNameLength + 1).toLowerCase();
         // Slice off leading '/'
         resources.object = path.slice(1);
         resources.gotBucketNameFromHost = true;
     } else {
-        resources.host = fullHost;
+        resources.host = fullHost?.toLowerCase();
         const urlArr = path.split('/');
         if (urlArr.length > 1) {
             resources.bucket = urlArr[1];
@@ -1069,7 +1069,7 @@ export function getNamesFromReq(request: http.IncomingMessage, pathname: string,
  * @param request - HTTP request object
  * @return - returns bucket name if dns-style query
  *                              returns undefined if path-style query
- * @param validHosts - all region endpoints + websiteEndpoints
+ * @param validHosts - all region endpoints + websiteEndpoints, in lowercase
  * @throws in case the type of query could not be infered
  */
 export function getBucketNameFromHost(request: http.IncomingMessage, validHosts: string[]) {
@@ -1091,13 +1091,14 @@ export function getBucketNameFromHost(request: http.IncomingMessage, validHosts:
         return undefined;
     }
 
+    const lowerHost = host.toLowerCase();
     let bucketName: string | undefined;
     for (let i = 0; i < validHosts.length; ++i) {
-        if (host === validHosts[i]) {
+        if (lowerHost === validHosts[i]) {
             // It's path-style
             return undefined;
-        } else if (host.endsWith(`.${validHosts[i]}`)) {
-            const potentialBucketName = host.split(`.${validHosts[i]}`)[0];
+        } else if (lowerHost.endsWith(`.${validHosts[i]}`)) {
+            const potentialBucketName = host.slice(0, lowerHost.indexOf(`.${validHosts[i]}`));
             if (!bucketName) {
                 bucketName = potentialBucketName;
             } else {
