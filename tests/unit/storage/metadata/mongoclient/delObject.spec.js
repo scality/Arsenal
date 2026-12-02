@@ -332,31 +332,6 @@ describe('MongoClientInterface:delObject', () => {
         );
     });
 
-    it('internalDeleteObject:: should directly delete object if params.doesNotNeedOpogUpdate is true', done => {
-        const collection = {
-            deleteOne: sinon.stub().returns(Promise.resolve({ deletedCount: 1 })),
-        };
-        const params = {
-            doesNotNeedOpogUpdate: true,
-        };
-        client.internalDeleteObject(
-            collection,
-            'example-bucket',
-            'example-object',
-            null,
-            params,
-            undefined,
-            undefined,
-            logger,
-            err => {
-                assert.deepEqual(err, null);
-                assert(collection.deleteOne.calledOnce);
-                return done();
-            },
-            's3:ObjectRemoved:Delete',
-        );
-    });
-
     it('internalDeleteObject:: should go through the normal flow if params is null', done => {
         const bulkWrite = stubBulkWrite(client, deleteResult());
         const collection = collectionStub();

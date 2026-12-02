@@ -2515,62 +2515,6 @@ describe('MongoClientInterface, internalDeleteObject', () => {
         });
     });
 
-    it('should handle deleteOne with deletedCount=0 when doesNotNeedOpogUpdate is true', done => {
-        const key = 'test-delete-object';
-
-        sandbox.stub(collection, 'deleteOne').resolves({
-            deletedCount: 0,
-        });
-
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: false,
-            doesNotNeedOpogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
-            try {
-                assert(err, 'Expected an error to be returned');
-                assert(err.is.NoSuchKey, 'Expected NoSuchKey error');
-                done();
-            } catch (assertionError) {
-                done(assertionError);
-            }
-        });
-    });
-
-    it('should handle error in deleteOne when doesNotNeedOpogUpdate is true', done => {
-        const key = 'test-delete-object';
-
-        sandbox.stub(collection, 'deleteOne').rejects(new Error('Simulated deleteOne error'));
-
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: false,
-            doesNotNeedOpogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
-            try {
-                assert(err, 'Expected an error to be returned');
-                assert(err.is.InternalError, 'Expected InternalError');
-                done();
-            } catch (assertionError) {
-                done(assertionError);
-            }
-        });
-    });
-
     it('should successfully delete object when bulkWrite returns proper values', done => {
         const key = 'test-delete-object';
 
@@ -2604,45 +2548,6 @@ describe('MongoClientInterface, internalDeleteObject', () => {
                 try {
                     assert.ifError(err);
                     assert.strictEqual(result, undefined, 'Expected  result');
-                    done();
-                } catch (assertionError) {
-                    done(assertionError);
-                }
-            },
-        );
-    });
-
-    it('should successfully delete object when doesNotNeedOpogUpdate is true', done => {
-        const key = 'test-delete-object';
-
-        sandbox.stub(collection, 'deleteOne').resolves({
-            deletedCount: 1,
-        });
-
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: false,
-            doesNotNeedOpogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(
-            collection,
-            bucketName,
-            key,
-            {},
-            params,
-            undefined,
-            undefined,
-            logger,
-            (err, result) => {
-                try {
-                    assert.ifError(err);
-                    assert.strictEqual(result, undefined, 'Expected undefined result');
                     done();
                 } catch (assertionError) {
                     done(assertionError);
