@@ -37,6 +37,7 @@ import {
     MongoServerError,
     MongoBulkWriteError,
     WriteError,
+    Document,
 } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -701,6 +702,11 @@ class MongoClientInterface {
      * format depends on the bucket vFormat, which is only known from the
      * metastore document itself, so both candidate keys are computed upfront and
      * the pipeline picks the right one.
+     *
+     * A second join resolves the latest version, for the cases where the master
+     * cannot answer: no master yet, PHD master, or a delete marker as the latest
+     * version. Its range collapses to an empty one when the master is usable, so
+     * the common case only pays an empty index probe.
      * @param {String} bucketName bucket name
      * @param {String} objName object name
      * @param {object} params params
@@ -723,37 +729,81 @@ class MongoClientInterface {
               ]
             : [formatMasterKey(objName, BUCKET_VERSIONS.v0), formatMasterKey(objName, BUCKET_VERSIONS.v1)];
         const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
+        // filtering out objects flagged for deletion
+        const notDeleted = {
+            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+        };
+        // $literal, as object keys may start with a $ and would otherwise be
+        // read as a field path or a variable
+        const byVFormat = (v1: string, v0: string) => ({
+            $cond: [{ $eq: ['$vFormat', BUCKET_VERSIONS.v1] }, { $literal: v1 }, { $literal: v0 }],
+        });
 
-        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
+        const pipeline: Document[] = [
             { $match: { _id: bucketName } },
-            {
-                $set: {
-                    // $literal, as object keys may start with a $ and would
-                    // otherwise be read as a field path or a variable
-                    objKey: {
-                        $cond: [{ $eq: ['$vFormat', BUCKET_VERSIONS.v1] }, { $literal: keyV1 }, { $literal: keyV0 }],
-                    },
-                },
-            },
+            { $set: { objKey: byVFormat(keyV1, keyV0) } },
             {
                 $lookup: {
                     from: this.getCollectionName(bucketName),
                     localField: 'objKey',
                     foreignField: '_id',
-                    pipeline: [
-                        {
-                            // filtering out objects flagged for deletion
-                            $match: {
-                                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-                                ...nonLocalizedFilter,
-                            },
-                        },
-                    ],
+                    pipeline: [{ $match: { ...notDeleted, ...nonLocalizedFilter } }],
                     as: 'obj',
                 },
             },
-        ])
+        ];
+
+        if (!params?.versionId) {
+            // version id is added at the end of the key so giving it an empty
+            // string gives us the first key in the range
+            const versionKeyV0 = formatVersionKey(objName, VID_NONE, BUCKET_VERSIONS.v0);
+            const versionKeyV1 = formatVersionKey(objName, VID_NONE, BUCKET_VERSIONS.v1);
+            // v0 keeps the master in the same range as the versions, so it is the
+            // bound to start from, exclusive
+            const masterKeyV0 = formatMasterKey(objName, BUCKET_VERSIONS.v0);
+            pipeline.push(
+                {
+                    $set: {
+                        needLatest: {
+                            $or: [{ $eq: [{ $size: '$obj' }, 0] }, { $anyElementTrue: ['$obj.value.isPHD'] }],
+                        },
+                    },
+                },
+                {
+                    $lookup: {
+                        from: this.getCollectionName(bucketName),
+                        // an empty range when the master already answers, so the
+                        // join degenerates to an empty index scan
+                        let: {
+                            lo: { $cond: ['$needLatest', byVFormat(versionKeyV1, masterKeyV0), ''] },
+                            hi: { $cond: ['$needLatest', byVFormat(inc(versionKeyV1), inc(versionKeyV0)), ''] },
+                        },
+                        pipeline: [
+                            {
+                                $match: {
+                                    $expr: { $and: [{ $gt: ['$_id', '$$lo'] }, { $lt: ['$_id', '$$hi'] }] },
+                                    ...notDeleted,
+                                    // ignore hideNonLocalizedVersions: the master is the latest localized version
+                                    ...this.nonLocalizedQuery,
+                                },
+                            },
+                            { $sort: { _id: 1 } },
+                            { $limit: 1 },
+                        ],
+                        as: 'latest',
+                    },
+                },
+            );
+        }
+
+        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
+        m.aggregate<
+            BucketMetastoreDocument & {
+                obj: ObjectMetastoreDocument[];
+                needLatest?: boolean;
+                latest?: ObjectMetastoreDocument[];
+            }
+        >(pipeline)
             .toArray()
             .then(
                 docs => {
@@ -766,33 +816,14 @@ class MongoClientInterface {
                     this.bucketVFormatCache.add(bucketName, vFormat);
 
                     const bucket = bucketInfoFromMetastoreDoc(doc).serialize();
-                    const objDoc = doc.obj[0];
-                    if (!objDoc && params?.versionId) {
+                    // the pipeline already resolved the latest version for the
+                    // masters that cannot answer
+                    const value = doc.needLatest ? doc.latest?.[0]?.value : doc.obj[0]?.value;
+                    if (!value) {
                         return cb(null, { bucket });
                     }
-                    // No master found: the object either does not exist, or its
-                    // last version is a delete marker. A PHD master needs to be
-                    // resolved as well, both require a separate lookup.
-                    if (!objDoc || objDoc.value.isPHD) {
-                        const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
-                        // ignore hideNonLocalizedVersions: the master is the latest localized version
-                        return this.getLatestVersion(c, objName, vFormat, log, (err, value?) => {
-                            if (err?.is.NoSuchKey) {
-                                return cb(null, { bucket });
-                            }
-                            if (err) {
-                                log.error('getLatestVersion: getting latest version', {
-                                    bucket: bucketName,
-                                    object: objName,
-                                    error: err.message,
-                                });
-                                return cb(errors.InternalError);
-                            }
-                            return cb(null, { bucket, obj: JSON.stringify(value) });
-                        });
-                    }
-                    MongoUtils.unserialize(objDoc.value);
-                    return cb(null, { bucket, obj: JSON.stringify(objDoc.value) });
+                    MongoUtils.unserialize(value);
+                    return cb(null, { bucket, obj: JSON.stringify(value) });
                 },
                 err => {
                     log.error('getBucketAndObject: error getting bucket and object', {
