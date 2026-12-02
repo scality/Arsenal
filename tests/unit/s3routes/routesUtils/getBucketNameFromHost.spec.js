@@ -83,6 +83,37 @@ describe('routesUtils.getBucketNameFromHost', () => {
         });
     });
 
+    it('should match endpoints case-insensitively', () => {
+        [
+            ['mybucket.S3.Amazonaws.com', 'mybucket'],
+            ['mybucket.S3.AMAZONAWS.COM:8000', 'mybucket'],
+            ['bu.ck.et.S3-Website.Eu-Central-1.Amazonaws.com', 'bu.ck.et'],
+        ].forEach(([host, bucket]) => {
+            const headers = { host };
+            const result = routesUtils.getBucketNameFromHost({ headers }, validHosts);
+            assert.strictEqual(result, bucket);
+        });
+    });
+
+    it('should keep the bucket name case from the host', () => {
+        [
+            ['MyBucket.s3.amazonaws.com', 'MyBucket'],
+            ['METADATA.S3.Amazonaws.com', 'METADATA'],
+        ].forEach(([host, bucket]) => {
+            const headers = { host };
+            const result = routesUtils.getBucketNameFromHost({ headers }, validHosts);
+            assert.strictEqual(result, bucket);
+        });
+    });
+
+    it('should return undefined when non dns-style with uppercase endpoint', () => {
+        ['S3.Amazonaws.com', 'S3.AMAZONAWS.COM:8000', 'LOCALHOST'].forEach(host => {
+            const headers = { host };
+            const result = routesUtils.getBucketNameFromHost({ headers }, validHosts);
+            assert.strictEqual(result, undefined);
+        });
+    });
+
     it('should throw when bad request', () => {
         [{}, { host: '' }, { host: 'not/a/valid/endpoint' }, { host: 'this.domain.is.not.in.config' }].forEach(
             headers => {
