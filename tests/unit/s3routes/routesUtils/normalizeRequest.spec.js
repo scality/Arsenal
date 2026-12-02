@@ -75,4 +75,39 @@ describe('routesUtils.normalizeRequest', () => {
         assert.strictEqual(result.objectKey, objName);
         assert.strictEqual(result.parsedHost, 's3.amazonaws.com');
     });
+
+    it('should lowercase the parsed host when the endpoint has uppercase', () => {
+        [
+            { url: `/${bucketName}/${objName}`, host: 'S3.Amazonaws.com' },
+            { url: `/${bucketName}/${objName}`, host: 'S3.AMAZONAWS.COM:8000' },
+            { url: `/${objName}`, host: `${bucketName}.S3.Amazonaws.com` },
+            { url: `/${objName}`, host: `${bucketName}.S3.Amazonaws.com:8000` },
+        ].forEach(({ url, host }) => {
+            const result = routesUtils.normalizeRequest({ url, headers: { host } }, validHosts);
+            assert.strictEqual(result.bucketName, bucketName);
+            assert.strictEqual(result.objectKey, objName);
+            assert.strictEqual(result.parsedHost, 's3.amazonaws.com');
+        });
+    });
+
+    it('should keep the case of the bucket name parsed from host', () => {
+        const request = {
+            url: `/${objName}`,
+            headers: { host: 'MyBucket.S3.Amazonaws.com' },
+        };
+        const result = routesUtils.normalizeRequest(request, validHosts);
+        assert.strictEqual(result.bucketName, 'MyBucket');
+        assert.strictEqual(result.gotBucketNameFromHost, true);
+        assert.strictEqual(result.parsedHost, 's3.amazonaws.com');
+    });
+
+    it('should lowercase the parsed host for IPv6 addresses', () => {
+        const request = {
+            url: `/${bucketName}/${objName}`,
+            headers: { host: '[2001:DB8::1]:8000' },
+        };
+        const result = routesUtils.normalizeRequest(request, validHosts);
+        assert.strictEqual(result.bucketName, bucketName);
+        assert.strictEqual(result.parsedHost, '[2001:db8::1]');
+    });
 });
