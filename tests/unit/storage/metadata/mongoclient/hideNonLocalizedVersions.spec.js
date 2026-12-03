@@ -12,9 +12,7 @@ const locations = {
 };
 
 const nonLocalizedFilter = { 'value.dataStoreName': { $nin: ['dr-source'] } };
-const notDeletedFilter = {
-    $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-};
+const notDeletedFilter = { 'value.deleted': { $in: [null, false] } };
 
 describe('MongoClientInterface::hideNonLocalizedVersions', () => {
     let client;
@@ -33,19 +31,20 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
     });
 
     describe('getObject', () => {
-        // a cached vFormat is what sends getObject down the findOne path
+        // a cached vFormat is what sends getObject down the find path
         function getObject(params, checkFilter) {
             client.bucketVFormatCache.add('example-bucket', 'v0');
-            const findOne = sinon.spy(filter => {
+            const doc = { _id: 'example-master-key', value: { key: 'example-object' } };
+            const find = sinon.spy(filter => {
                 checkFilter(filter);
-                return Promise.resolve({ value: { key: 'example-object' } });
+                return { sort: () => ({ limit: () => ({ toArray: () => Promise.resolve([doc]) }) }) };
             });
-            sinon.stub(client, 'getCollection').callsFake(() => ({ findOne }));
+            sinon.stub(client, 'getCollection').callsFake(() => ({ find }));
             return new Promise((resolve, reject) =>
                 client.getObject('example-bucket', 'example-object', params, logger, err => {
                     try {
                         assert.ifError(err);
-                        assert.strictEqual(findOne.callCount, 1);
+                        assert.strictEqual(find.callCount, 1);
                         return resolve();
                     } catch (error) {
                         return reject(error);
@@ -88,10 +87,32 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             });
         });
 
-        it('should not filter when the flag is not set', async () => {
+        // the master is the latest localized version, so it is kept wherever it
+        // lives, while the versions it could resolve to are still filtered
+        it('should only exempt the master when the flag is not set', async () => {
             await getObject({}, filter => {
                 assert.strictEqual(filter['value.dataStoreName'], undefined);
+                assert.deepStrictEqual(filter.$and, [{ $or: [{ _id: 'example-master-key' }, nonLocalizedFilter] }]);
             });
+        });
+
+        it('should filter the exact version when one is requested', async () => {
+            client.bucketVFormatCache.add('example-bucket', 'v0');
+            const findOne = sinon.spy(filter => {
+                assert.deepStrictEqual(filter['value.dataStoreName'], { $nin: ['dr-source'] });
+                return Promise.resolve({ value: {} });
+            });
+            sinon.stub(client, 'getCollection').callsFake(() => ({ findOne }));
+            await new Promise(resolve =>
+                client.getObject(
+                    'example-bucket',
+                    'example-object',
+                    { versionId: '1234', hideNonLocalizedVersions: true },
+                    logger,
+                    resolve,
+                ),
+            );
+            assert.strictEqual(findOne.callCount, 1);
         });
 
         it('should not filter on a vFormat cache miss when the flag is not set', async () => {
@@ -169,11 +190,27 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
         it('should exclude the non-localized locations when the flag is set', async () => {
             const match = await lookupMatch(client, { hideNonLocalizedVersions: true });
             assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
+            assert.strictEqual(match.$and, undefined);
         });
 
-        it('should not filter when the flag is not set', async () => {
+        // the master is the latest localized version, so it is kept wherever it
+        // lives, while the versions it could resolve to are still filtered
+        it('should only exempt the master when the flag is not set', async () => {
             const match = await lookupMatch(client, {});
-            assert.strictEqual(match['value.dataStoreName'], undefined);
+            assert.deepStrictEqual(match.$and, [{ $or: [{ $expr: { $eq: ['$_id', '$$m'] } }, nonLocalizedFilter] }]);
+        });
+
+        it('should only exempt the master when the flag is not set and the key format is cached', async () => {
+            client.bucketVFormatCache.add('example-bucket', 'v1');
+            const match = await lookupMatch(client, {});
+            assert.deepStrictEqual(match.$and[1], { $or: [{ _id: 'example-master-key' }, nonLocalizedFilter] });
+        });
+
+        it('should exclude the non-localized locations when the flag is set and the key format is cached', async () => {
+            client.bucketVFormatCache.add('example-bucket', 'v1');
+            const match = await lookupMatch(client, { hideNonLocalizedVersions: true });
+            assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
+            assert.strictEqual(match.$and.length, 1);
         });
 
         it('should not filter when no location is flagged as non-localized', async () => {
@@ -181,6 +218,13 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
                 hideNonLocalizedVersions: true,
             });
             assert.strictEqual(match['value.dataStoreName'], undefined);
+            assert.strictEqual(match.$and, undefined);
+            assert.deepStrictEqual(match['value.deleted'], notDeletedFilter['value.deleted']);
+        });
+
+        it('should filter the exact version when one is requested', async () => {
+            const match = await lookupMatch(client, { versionId: '1234', hideNonLocalizedVersions: true });
+            assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
         });
     });
 
