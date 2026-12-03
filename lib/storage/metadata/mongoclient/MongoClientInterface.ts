@@ -105,10 +105,9 @@ function getBucketVFormatFromName(bucketName: string): BucketVersioningFormat | 
     return undefined;
 }
 
-// filtering out objects flagged for deletion
-const NOT_DELETED_FILTER = {
-    $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-};
+// filtering out objects flagged for deletion: `null` also matches a missing
+// field, which is how most objects are stored
+const NOT_DELETED_FILTER = { 'value.deleted': { $in: [null, false] } };
 
 /**
  * Keys to read the latest version of an object from: its master, and the
@@ -157,8 +156,8 @@ function markObjectDeletedOperation(
         name: 'updateOne',
         namespace,
         filter: {
-            '_id': key,
-            'value.deleted': { $in: [null, false] },
+            _id: key,
+            ...NOT_DELETED_FILTER,
             ...filter,
         },
         update: [
@@ -1970,7 +1969,7 @@ class MongoClientInterface {
             return c!
                 .find({
                     _id: { $in: keys },
-                    $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                    ...NOT_DELETED_FILTER,
                     ...nonLocalizedFilter,
                 })
                 .toArray()
@@ -2118,8 +2117,7 @@ class MongoClientInterface {
                     $gt: firstKey,
                     $lte: versionKey,
                 },
-                // filtering out objects flagged for deletion
-                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                ...NOT_DELETED_FILTER,
                 ...this.nonLocalizedQuery,
             },
             { projection: { _id: 1 } },
@@ -2487,7 +2485,7 @@ class MongoClientInterface {
                     c.findOne(
                         {
                             _id: masterKey,
-                            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                            ...NOT_DELETED_FILTER,
                         },
                         {},
                     )
