@@ -33,7 +33,9 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
     });
 
     describe('getObject', () => {
+        // a cached vFormat is what sends getObject down the findOne path
         function getObject(params, checkFilter) {
+            client.bucketVFormatCache.add('example-bucket', 'v0');
             const findOne = sinon.spy(filter => {
                 checkFilter(filter);
                 return Promise.resolve({ value: { key: 'example-object' } });
@@ -52,8 +54,38 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             );
         }
 
+        // without a cached vFormat, the object is looked up along with it
+        function getObjectOnCacheMiss(params, checkFilter) {
+            client.bucketVFormatCache.remove('example-bucket');
+            const aggregate = sinon.spy(pipeline => {
+                const { $lookup } = pipeline.find(stage => stage.$lookup?.from === 'example-bucket');
+                checkFilter($lookup.pipeline[0].$match);
+                const doc = { bucket: [{}], vFormat: 'v0', obj: [{ value: { key: 'example-object' } }] };
+                return { toArray: () => Promise.resolve([doc]) };
+            });
+            client.db = { aggregate };
+            sinon.stub(client, 'getCollection').callsFake(() => ({}));
+            return new Promise((resolve, reject) =>
+                client.getObject('example-bucket', 'example-object', params, logger, err => {
+                    try {
+                        assert.ifError(err);
+                        assert.strictEqual(aggregate.callCount, 1);
+                        return resolve();
+                    } catch (error) {
+                        return reject(error);
+                    }
+                }),
+            );
+        }
+
         it('should exclude the non-localized locations when the flag is set', async () => {
             await getObject({ hideNonLocalizedVersions: true }, filter => {
+                assert.deepStrictEqual(filter['value.dataStoreName'], { $nin: ['dr-source'] });
+            });
+        });
+
+        it('should exclude the non-localized locations on a vFormat cache miss', async () => {
+            await getObjectOnCacheMiss({ hideNonLocalizedVersions: true }, filter => {
                 assert.deepStrictEqual(filter['value.dataStoreName'], { $nin: ['dr-source'] });
             });
         });
@@ -64,9 +96,14 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             });
         });
 
+        it('should not filter on a vFormat cache miss when the flag is not set', async () => {
+            await getObjectOnCacheMiss({}, filter => {
+                assert.strictEqual(filter['value.dataStoreName'], undefined);
+            });
+        });
+
         it('should not filter when no location is flagged as non-localized', async () => {
             client = new MongoClientInterface({ locations: { 'us-east-1': { isCRR: false } } });
-            sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
             await getObject({ hideNonLocalizedVersions: true }, filter => {
                 assert.strictEqual(filter['value.dataStoreName'], undefined);
             });
@@ -74,7 +111,6 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
 
         it('should not filter when no location configuration is provided', async () => {
             client = new MongoClientInterface({});
-            sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
             await getObject({ hideNonLocalizedVersions: true }, filter => {
                 assert.strictEqual(filter['value.dataStoreName'], undefined);
             });

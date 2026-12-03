@@ -37,6 +37,7 @@ import {
     MongoServerError,
     MongoBulkWriteError,
     WriteError,
+    Document as MongoDocument,
 } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -87,6 +88,21 @@ const DB_PREFIXES = require('../../../versioning/constants').VersioningConstants
 
 function inc(str) {
     return str ? str.slice(0, str.length - 1) + String.fromCharCode(str.charCodeAt(str.length - 1) + 1) : str;
+}
+
+/**
+ * The users bucket, PENSIEVE and the MPU shadow buckets are always created
+ * with the v0 key format, so their format is known from their name alone.
+ */
+function getBucketVFormatFromName(bucketName: string): BucketVersioningFormat | undefined {
+    if (
+        bucketName === constants.usersBucket ||
+        bucketName === PENSIEVE ||
+        bucketName.startsWith(constants.mpuBucketPrefix)
+    ) {
+        return BUCKET_VERSIONS.v0;
+    }
+    return undefined;
 }
 
 /**
@@ -532,14 +548,7 @@ class MongoClientInterface {
         ).makeSerializable();
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
 
-        let vFormat = this.defaultBucketKeyFormat;
-        if (
-            bucketName === constants.usersBucket ||
-            bucketName === PENSIEVE ||
-            bucketName.startsWith(constants.mpuBucketPrefix)
-        ) {
-            vFormat = BUCKET_VERSIONS.v0;
-        }
+        const vFormat = getBucketVFormatFromName(bucketName) || this.defaultBucketKeyFormat;
 
         const payload = {
             $setOnInsert: {
@@ -644,20 +653,69 @@ class MongoClientInterface {
      * @return {undefined}
      */
     getBucketAttributes(bucketName: string, log: werelogs.Logger, cb: ArsenalCallback<BucketInfo>) {
+        this._getBucketAttributes(bucketName, undefined, log, (err, doc?) => {
+            if (err) {
+                return cb(err);
+            }
+            // the key format comes along: cache it for the object operations
+            // that usually follow
+            this.bucketVFormatCache.add(bucketName, doc!.vFormat || BUCKET_VERSIONS.v0);
+            return cb(null, bucketInfoFromMetastoreDoc(doc!));
+        });
+        return undefined;
+    }
+
+    /**
+     * Reads the metastore document of a bucket
+     * @param {String} bucketName bucket name
+     * @param {Object} [projection] fields to read, the whole document by default
+     * @param {Object} log logger
+     * @param {Function} cb callback
+     * @return {undefined}
+     */
+    _getBucketAttributes(
+        bucketName: string,
+        projection: Record<string, 1> | undefined,
+        log: werelogs.Logger,
+        cb: ArsenalCallback<BucketMetastoreDocument>,
+    ) {
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.findOne({
-            _id: bucketName,
-        })
-            .then(doc => {
+        m.findOne({ _id: bucketName }, { projection }).then(
+            doc => {
                 if (!doc) {
                     return cb(errors.NoSuchBucket);
                 }
-                return cb(null, bucketInfoFromMetastoreDoc(doc));
-            })
-            .catch(err => {
-                log.error('getBucketAttributes: error getting bucket attributes', { error: err.message });
+                return cb(null, doc);
+            },
+            err => {
+                log.error('getBucketAttributes: error getting bucket attributes', {
+                    bucket: bucketName,
+                    error: err.message,
+                });
                 return cb(errors.InternalError);
-            });
+            },
+        );
+        return undefined;
+    }
+
+    /**
+     * Gets the bucket key format when it is known without querying the
+     * metastore, from the bucket name or from the cache, keeping track of the
+     * cache hit ratio.
+     * @param {String} bucketName bucket name
+     * @return {String|undefined} the bucket key format, if known
+     */
+    getKnownBucketVFormat(bucketName: string): BucketVersioningFormat | undefined {
+        const namedVFormat = getBucketVFormatFromName(bucketName);
+        if (namedVFormat) {
+            return namedVFormat;
+        }
+        const cachedVFormat = this.bucketVFormatCache.get(bucketName);
+        if (cachedVFormat) {
+            this.cacheHit++;
+            return cachedVFormat;
+        }
+        this.cacheMiss++;
         return undefined;
     }
 
@@ -669,53 +727,35 @@ class MongoClientInterface {
      * @return {undefined}
      */
     getBucketVFormat(bucketName: string, log: werelogs.Logger, cb: ArsenalCallback<BucketVersioningFormat>) {
-        // retreiving vFormat from cache
-        const cachedVFormat = this.bucketVFormatCache.get(bucketName);
-        if (cachedVFormat) {
-            this.cacheHit++;
-            return cb(null, cachedVFormat);
+        const knownVFormat = this.getKnownBucketVFormat(bucketName);
+        if (knownVFormat) {
+            return cb(null, knownVFormat);
         }
-        this.cacheMiss++;
-        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.findOne({
-            _id: bucketName,
-        })
-            .then(doc => {
-                if (!doc) {
-                    return cb(null, BUCKET_VERSIONS.v0);
-                }
-                const vFormat = doc.vFormat || BUCKET_VERSIONS.v0;
-                this.bucketVFormatCache.add(bucketName, vFormat);
-                return cb(null, vFormat);
-            })
-            .catch(err => {
-                log.error('getBucketVFormat: error getting bucket vFormat', { bucket: bucketName, error: err.message });
-                return cb(errors.InternalError);
-            });
-        return undefined;
+        return this._getBucketAttributes(bucketName, { vFormat: 1 }, log, (err, doc?) => {
+            if (err?.is.NoSuchBucket) {
+                return cb(null, BUCKET_VERSIONS.v0);
+            }
+            if (err) {
+                return cb(err);
+            }
+            const vFormat = doc!.vFormat || BUCKET_VERSIONS.v0;
+            this.bucketVFormatCache.add(bucketName, vFormat);
+            return cb(null, vFormat);
+        });
     }
 
     /**
-     * Gets the bucket metadata along with the object metadata, in a single
-     * aggregation joining the bucket collection to the metastore. The object key
-     * format depends on the bucket vFormat, which is only known from the
-     * metastore document itself, so both candidate keys are computed upfront and
-     * the pipeline picks the right one.
+     * Builds the aggregation stages looking up an object in the bucket
+     * collection, with the key format of the `vFormat` field of the current
+     * document. That format is only known from the metastore, so both candidate
+     * keys are computed upfront and the pipeline picks the right one.
      * @param {String} bucketName bucket name
      * @param {String} objName object name
      * @param {object} params params
      * @param {String} params.versionId version of object (optional)
-     * @param {Object} log logger
-     * @param {Function} cb callback
-     * @return {undefined}
+     * @return {Object[]} aggregation stages, adding the object to `obj`
      */
-    getBucketAndObject(
-        bucketName: string,
-        objName: string,
-        params: ObjectMDOperationParams,
-        log: werelogs.Logger,
-        cb: ArsenalCallback<{ bucket: string; obj?: string }>,
-    ) {
+    _objectLookupStages(bucketName: string, objName: string, params: ObjectMDOperationParams | null): MongoDocument[] {
         const [keyV0, keyV1] = params?.versionId
             ? [
                   formatVersionKey(objName, params.versionId, BUCKET_VERSIONS.v0),
@@ -723,10 +763,7 @@ class MongoClientInterface {
               ]
             : [formatMasterKey(objName, BUCKET_VERSIONS.v0), formatMasterKey(objName, BUCKET_VERSIONS.v1)];
         const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
-
-        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
-            { $match: { _id: bucketName } },
+        return [
             {
                 $set: {
                     // $literal, as object keys may start with a $ and would
@@ -753,6 +790,31 @@ class MongoClientInterface {
                     as: 'obj',
                 },
             },
+        ];
+    }
+
+    /**
+     * Gets the bucket metadata along with the object metadata, in a single
+     * aggregation joining the bucket collection to the metastore.
+     * @param {String} bucketName bucket name
+     * @param {String} objName object name
+     * @param {object} params params
+     * @param {String} params.versionId version of object (optional)
+     * @param {Object} log logger
+     * @param {Function} cb callback
+     * @return {undefined}
+     */
+    getBucketAndObject(
+        bucketName: string,
+        objName: string,
+        params: ObjectMDOperationParams | null,
+        log: werelogs.Logger,
+        cb: ArsenalCallback<{ bucket: string; obj?: string }>,
+    ) {
+        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
+        m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
+            { $match: { _id: bucketName } },
+            ...this._objectLookupStages(bucketName, objName, params),
         ])
             .toArray()
             .then(
@@ -1709,36 +1771,65 @@ class MongoClientInterface {
     ) {
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
         const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
-        let key;
-        async.waterfall(
+        const knownVFormat = this.getKnownBucketVFormat(bucketName);
+        return async.waterfall(
             [
-                next => this.getBucketVFormat(bucketName, log, next),
-                (vFormat, next) => {
-                    if (params && params.versionId) {
-                        key = formatVersionKey(objName, params.versionId, vFormat);
-                    } else {
-                        key = formatMasterKey(objName, vFormat);
-                    }
-                    c.findOne(
-                        {
-                            _id: key,
-                            // filtering out objects flagged for deletion
-                            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-                            ...nonLocalizedFilter,
-                        },
-                        {},
-                    )
-                        .then(doc => next(null, vFormat, doc))
-                        .catch(err => {
-                            log.error('findOne: error getting object', {
-                                bucket: bucketName,
-                                object: objName,
-                                error: err.message,
-                            });
-                            return next(errors.InternalError);
+                async () => {
+                    try {
+                        if (!knownVFormat) {
+                            // The key format has to be read from the metastore,
+                            // the object comes along in the same round trip.
+                            // Starting from the bucket name rather than from its
+                            // metastore entry, a bucket missing from it is still
+                            // read, as v0, like getBucketVFormat() does for writes.
+                            const [res] = await this.db!.aggregate<{
+                                bucket: unknown[];
+                                vFormat?: BucketVersioningFormat;
+                                obj: ObjectMetastoreDocument[];
+                            }>([
+                                { $documents: [{ _id: { $literal: bucketName } }] },
+                                {
+                                    $lookup: {
+                                        from: METASTORE,
+                                        localField: '_id',
+                                        foreignField: '_id',
+                                        pipeline: [{ $project: { vFormat: 1 } }],
+                                        as: 'bucket',
+                                    },
+                                },
+                                { $set: { vFormat: { $first: '$bucket.vFormat' } } },
+                                ...this._objectLookupStages(bucketName, objName, params),
+                            ]).toArray();
+                            const vFormat = res.vFormat || BUCKET_VERSIONS.v0;
+                            if (res.bucket.length > 0) {
+                                this.bucketVFormatCache.add(bucketName, vFormat);
+                            }
+                            return { vFormat, doc: res.obj[0] };
+                        }
+
+                        const key = params?.versionId
+                            ? formatVersionKey(objName, params.versionId, knownVFormat)
+                            : formatMasterKey(objName, knownVFormat);
+                        const doc = await c.findOne(
+                            {
+                                _id: key,
+                                // filtering out objects flagged for deletion
+                                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                                ...nonLocalizedFilter,
+                            },
+                            {},
+                        );
+                        return { vFormat: knownVFormat, doc };
+                    } catch (err) {
+                        log.error('getObject: error getting object', {
+                            bucket: bucketName,
+                            object: objName,
+                            error: (err as Error).message,
                         });
+                        throw errors.InternalError;
+                    }
                 },
-                (vFormat, doc, next) => {
+                ({ vFormat, doc }, next) => {
                     if (!doc && params && params.versionId) {
                         return next(errorInstances.NoSuchKey);
                     }
@@ -3115,7 +3206,9 @@ class MongoClientInterface {
                         // master from versions and searching for VID_SEP
                         // does not work because there cannot be null bytes
                         // in $regex
-                        return this.getBucketAttributes(bucketName, log, (err, bucketInfo?) => {
+                        // not through getBucketAttributes(), which caches the
+                        // key format: walking every bucket would evict those in use
+                        return this._getBucketAttributes(bucketName, undefined, log, (err, doc?) => {
                             if (err?.is?.NoSuchBucket) {
                                 // Skip bucket if not found: can happen if bucket has just been removed
                                 return next();
@@ -3128,7 +3221,7 @@ class MongoClientInterface {
                                 return next(errors.InternalError);
                             }
                             bucketCount++;
-                            bucketInfos!.push(bucketInfo!);
+                            bucketInfos!.push(bucketInfoFromMetastoreDoc(doc!));
                             return next();
                         });
                     },
