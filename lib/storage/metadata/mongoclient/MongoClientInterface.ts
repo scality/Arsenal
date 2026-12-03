@@ -108,6 +108,24 @@ function getBucketVFormatFromName(bucketName: string): BucketVersioningFormat | 
 }
 
 /**
+ * Keys to read the latest version of an object from: its master, and the
+ * exclusive (lo, hi) bounds of its versions.
+ */
+function latestVersionKeys(objName: string, vFormat: string) {
+    const master = formatMasterKey(objName, vFormat);
+    // version id is added at the end of the key so giving it an empty
+    // string gives us the first key in the range
+    const versionKey = formatVersionKey(objName, VID_NONE, vFormat);
+    return {
+        master,
+        // v0 keeps the master in the same range as the versions, so it is the
+        // bound to start from
+        lo: vFormat === BUCKET_VERSIONS.v0 ? master : versionKey,
+        hi: inc(versionKey),
+    };
+}
+
+/**
  * Builds the write marking an object as deleted: it rewrites the whole `value`
  * server-side, so that the oplog event carries the object metadata (delete
  * events carry none) without a client-side read.
@@ -816,7 +834,8 @@ class MongoClientInterface {
      * Builds the aggregation stages looking up an object in the bucket
      * collection, with the key format of the `vFormat` field of the current
      * document. That format is only known from the metastore, so both candidate
-     * keys are computed upfront and the pipeline picks the right one.
+     * keys are computed upfront and the pipeline picks the right one, unless the format
+     * is already cached.
      *
      * The same join also covers the cases where the master cannot answer (no
      * master yet, PHD master, or a delete marker as the latest version) by
@@ -827,9 +846,15 @@ class MongoClientInterface {
      * @param {String} objName object name
      * @param {object} params params
      * @param {String} params.versionId version of object (optional)
+     * @param {String} [knownVFormat] bucket key format, when already cached
      * @return {Object[]} aggregation stages, adding the object to `obj`
      */
-    _objectLookupStages(bucketName: string, objName: string, params: ObjectMDOperationParams | null): MongoDocument[] {
+    _objectLookupStages(
+        bucketName: string,
+        objName: string,
+        params: ObjectMDOperationParams | null,
+        knownVFormat?: BucketVersioningFormat,
+    ): MongoDocument[] {
         const [keyV0, keyV1] = params?.versionId
             ? [
                   formatVersionKey(objName, params.versionId, BUCKET_VERSIONS.v0),
@@ -858,11 +883,31 @@ class MongoClientInterface {
                     },
                 },
             ];
+        } else if (knownVFormat) {
+            // the keys of the known format go in as plain values, which the
+            // planner handles much better than the expressions below
+            return [
+                {
+                    $lookup: {
+                        from: this.getCollectionName(bucketName),
+                        pipeline: [
+                            {
+                                $match: this.latestVersionFilter(
+                                    objName,
+                                    knownVFormat,
+                                    params?.hideNonLocalizedVersions,
+                                ),
+                            },
+                            { $sort: { _id: 1 } },
+                            { $limit: 1 },
+                        ],
+                        as: 'obj',
+                    },
+                },
+            ];
         } else {
-            // version id is added at the end of the key so giving it an empty
-            // string gives us the first key in the range
-            const versionKeyV0 = formatVersionKey(objName, VID_NONE, BUCKET_VERSIONS.v0);
-            const versionKeyV1 = formatVersionKey(objName, VID_NONE, BUCKET_VERSIONS.v1);
+            const v0 = latestVersionKeys(objName, BUCKET_VERSIONS.v0);
+            const v1 = latestVersionKeys(objName, BUCKET_VERSIONS.v1);
             // $and only where it is needed: wrapping the whole filter in one
             // measurably slows the join down
             const localizedFilter = !this.nonLocalizedQuery
@@ -877,11 +922,9 @@ class MongoClientInterface {
                     $lookup: {
                         from: this.getCollectionName(bucketName),
                         let: {
-                            m: byVFormat(keyV1, keyV0),
-                            // v0 keeps the master in the same range as the
-                            // versions, so it is the bound to start from
-                            lo: byVFormat(versionKeyV1, keyV0),
-                            hi: byVFormat(inc(versionKeyV1), inc(versionKeyV0)),
+                            m: byVFormat(v1.master, v0.master),
+                            lo: byVFormat(v1.lo, v0.lo),
+                            hi: byVFormat(v1.hi, v0.hi),
                         },
                         pipeline: [
                             {
@@ -926,10 +969,11 @@ class MongoClientInterface {
         log: werelogs.Logger,
         cb: ArsenalCallback<{ bucket: BucketInfo; obj?: ObjectMDData }>,
     ) {
+        const knownVFormat = this.getKnownBucketVFormat(bucketName);
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
         m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
             { $match: { _id: bucketName } },
-            ...this._objectLookupStages(bucketName, objName, params),
+            ...this._objectLookupStages(bucketName, objName, params, knownVFormat),
         ])
             .toArray()
             .then(
@@ -941,6 +985,11 @@ class MongoClientInterface {
                     const vFormat = doc.vFormat || BUCKET_VERSIONS.v0;
                     // the metastore read gives us the vFormat for free
                     this.bucketVFormatCache.add(bucketName, vFormat);
+                    if (knownVFormat && knownVFormat !== vFormat && !params?.versionId) {
+                        // the bucket was recreated with another key format
+                        // since it was cached: read again with the right keys
+                        return this.getBucketAndObject(bucketName, objName, params, log, cb);
+                    }
 
                     let bucket: BucketInfo;
                     try {
@@ -1863,7 +1912,6 @@ class MongoClientInterface {
         cb: ArsenalCallback<ObjectMDData>,
     ) {
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
-        const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
         const vFormat = this.getKnownBucketVFormat(bucketName);
         if (!vFormat) {
             return async.waterfall(
@@ -1938,7 +1986,7 @@ class MongoClientInterface {
                 .findOne({
                     _id: formatVersionKey(objName, params.versionId, vFormat),
                     ...NOT_DELETED_FILTER,
-                    ...nonLocalizedFilter,
+                    ...(params.hideNonLocalizedVersions ? this.nonLocalizedQuery : null),
                 })
                 .then(doc => {
                     if (!doc) {
@@ -1950,38 +1998,20 @@ class MongoClientInterface {
         }
 
         // one read over the master and the versions of the key, which an
-        // absent or placeholder master resolves to: the master sorts before
-        // its own versions, and a placeholder master is left out like a
-        // deleted one, so the lowest key left is the answer
-        const masterKey = formatMasterKey(objName, vFormat);
-        // version id is added at the end of the key so giving it an empty
-        // string gives us the first key in the range
-        const versionKey = formatVersionKey(objName, VID_NONE, vFormat);
-        // v0 keeps the master in the same range as the versions, so it is the
-        // bound to start from
-        const lo = vFormat === BUCKET_VERSIONS.v0 ? masterKey : versionKey;
-        const and: MongoDocument[] = [{ $or: [{ _id: masterKey }, { _id: { $gt: lo, $lt: inc(versionKey) } }] }];
-        if (this.nonLocalizedQuery && !params?.hideNonLocalizedVersions) {
-            // the master is the latest localized version, so it is kept
-            // wherever it lives; the versions behind it are not
-            and.push({ $or: [{ _id: masterKey }, this.nonLocalizedQuery] });
-        }
-        return (
-            c
-                // only a master is ever a placeholder
-                .find({ ...NOT_DELETED_FILTER, ...nonLocalizedFilter, 'value.isPHD': { $ne: true }, '$and': and })
-                .sort({ _id: 1 })
-                .limit(1)
-                .toArray()
-                .then(docs => {
-                    const value = docs[0]?.value;
-                    if (!value) {
-                        return cb(errorInstances.NoSuchKey);
-                    }
-                    MongoUtils.unserialize(value);
-                    return cb(null, value);
-                }, onError)
-        );
+        // absent or placeholder master resolves to
+        return c
+            .find(this.latestVersionFilter(objName, vFormat, params?.hideNonLocalizedVersions))
+            .sort({ _id: 1 })
+            .limit(1)
+            .toArray()
+            .then(docs => {
+                const value = docs[0]?.value;
+                if (!value) {
+                    return cb(errorInstances.NoSuchKey);
+                }
+                MongoUtils.unserialize(value);
+                return cb(null, value);
+            }, onError);
     }
 
     /**
@@ -2095,6 +2125,33 @@ class MongoClientInterface {
     }
 
     /**
+     * Filter reading the latest version of an object over its master and its
+     * versions, for a known key format, to sort on _id and limit to one: the
+     * master sorts before its own versions, and a placeholder master is left
+     * out like a deleted one, so the lowest key left is the answer.
+     * @param {String} objName object name
+     * @param {String} vFormat bucket key format
+     * @param {Boolean} [hideNonLocalizedVersions] hide a non-localized master
+     * @return {Object} filter
+     */
+    private latestVersionFilter(objName: string, vFormat: string, hideNonLocalizedVersions?: boolean): MongoDocument {
+        const { master, lo, hi } = latestVersionKeys(objName, vFormat);
+        const and: MongoDocument[] = [{ $or: [{ _id: master }, { _id: { $gt: lo, $lt: hi } }] }];
+        if (this.nonLocalizedQuery && !hideNonLocalizedVersions) {
+            // the master is the latest localized version, so it is kept
+            // wherever it lives; the versions behind it are not
+            and.push({ $or: [{ _id: master }, this.nonLocalizedQuery] });
+        }
+        return {
+            ...NOT_DELETED_FILTER,
+            ...(hideNonLocalizedVersions ? this.nonLocalizedQuery : null),
+            // only a master is ever a placeholder
+            'value.isPHD': { $ne: true },
+            '$and': and,
+        };
+    }
+
+    /**
      * This function return the latest version of an object
      * by getting all keys related to an object's versions, ordering them
      * and returning the latest one
@@ -2112,25 +2169,10 @@ class MongoClientInterface {
         log: werelogs.Logger,
         cb: ArsenalCallback<ObjectMDData>,
     ) {
-        // generating the range delimiter keys
-        const masterKey = formatMasterKey(objName, vFormat);
-        // version id is added at the end of the key so giving it an empty
-        // string gives us the last key in the range
-        const versionKey = formatVersionKey(objName, VID_NONE, vFormat);
-        const lastVersionKey = inc(versionKey);
-        const filter =
-            vFormat === BUCKET_VERSIONS.v0
-                ? {
-                      $gt: masterKey,
-                      $lt: lastVersionKey,
-                  }
-                : {
-                      $gt: versionKey,
-                      $lt: lastVersionKey,
-                  };
+        const { lo, hi } = latestVersionKeys(objName, vFormat);
         c.find(
             {
-                _id: filter,
+                _id: { $gt: lo, $lt: hi },
                 ...NOT_DELETED_FILTER,
                 ...this.nonLocalizedQuery,
             },

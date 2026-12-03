@@ -202,6 +202,19 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             assert.deepStrictEqual(match.$and, [{ $or: [{ $expr: { $eq: ['$_id', '$$m'] } }, nonLocalizedFilter] }]);
         });
 
+        it('should only exempt the master when the flag is not set and the key format is cached', async () => {
+            client.bucketVFormatCache.add('example-bucket', 'v1');
+            const match = await lookupMatch(client, {});
+            assert.deepStrictEqual(match.$and[1], { $or: [{ _id: 'example-master-key' }, nonLocalizedFilter] });
+        });
+
+        it('should exclude the non-localized locations when the flag is set and the key format is cached', async () => {
+            client.bucketVFormatCache.add('example-bucket', 'v1');
+            const match = await lookupMatch(client, { hideNonLocalizedVersions: true });
+            assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
+            assert.strictEqual(match.$and.length, 1);
+        });
+
         it('should not filter when no location is flagged as non-localized', async () => {
             const match = await lookupMatch(new MongoClientInterface({ locations: { 'us-east-1': {} } }), {
                 hideNonLocalizedVersions: true,
