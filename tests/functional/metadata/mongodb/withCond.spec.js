@@ -12,6 +12,36 @@ const IMP_NAME = 'mongodb';
 const DB_NAME = 'metadata';
 const BUCKET_NAME = 'testbucket';
 
+function makeBucketMD() {
+    return BucketInfo.fromObj({
+        _name: BUCKET_NAME,
+        _owner: 'testowner',
+        _ownerDisplayName: 'testdisplayname',
+        _creationDate: new Date().toJSON(),
+        _acl: {
+            Canned: 'private',
+            FULL_CONTROL: [],
+            WRITE: [],
+            WRITE_ACP: [],
+            READ: [],
+            READ_ACP: [],
+        },
+        _mdBucketModelVersion: 10,
+        _transient: false,
+        _deleted: false,
+        _serverSideEncryption: null,
+        _versioningConfiguration: null,
+        _locationConstraint: 'us-east-1',
+        _readLocationConstraint: null,
+        _cors: null,
+        _replicationConfiguration: null,
+        _lifecycleConfiguration: null,
+        _uid: '',
+        _isNFS: null,
+        ingestion: null,
+    });
+}
+
 const mongoserver = new MongoMemoryReplSet({
     debug: false,
     instanceOpts: [{ port: 27022 }],
@@ -66,43 +96,8 @@ describe('MongoClientInterface:withCond', () => {
     variations.forEach(variation => {
         describe('::putObjectWithCond', () => {
             beforeEach(done => {
-                const bucketMD = BucketInfo.fromObj({
-                    _name: BUCKET_NAME,
-                    _owner: 'testowner',
-                    _ownerDisplayName: 'testdisplayname',
-                    _creationDate: new Date().toJSON(),
-                    _acl: {
-                        Canned: 'private',
-                        FULL_CONTROL: [],
-                        WRITE: [],
-                        WRITE_ACP: [],
-                        READ: [],
-                        READ_ACP: [],
-                    },
-                    _mdBucketModelVersion: 10,
-                    _transient: false,
-                    _deleted: false,
-                    _serverSideEncryption: null,
-                    _versioningConfiguration: null,
-                    _locationConstraint: 'us-east-1',
-                    _readLocationConstraint: null,
-                    _cors: null,
-                    _replicationConfiguration: null,
-                    _lifecycleConfiguration: null,
-                    _uid: '',
-                    _isNFS: null,
-                    ingestion: null,
-                });
-                async.series(
-                    [
-                        next => {
-                            metadata.client.defaultBucketKeyFormat = variation.vFormat;
-                            return next();
-                        },
-                        next => metadata.createBucket(BUCKET_NAME, bucketMD, logger, next),
-                    ],
-                    done,
-                );
+                metadata.client.defaultBucketKeyFormat = variation.vFormat;
+                metadata.createBucket(BUCKET_NAME, makeBucketMD(), logger, done);
             });
 
             afterEach(done => {
@@ -227,6 +222,11 @@ describe('MongoClientInterface:withCond', () => {
         });
 
         describe('::deleteObjectWithCond', () => {
+            beforeEach(done => {
+                metadata.client.defaultBucketKeyFormat = variation.vFormat;
+                metadata.createBucket(BUCKET_NAME, makeBucketMD(), logger, done);
+            });
+
             afterEach(done => {
                 metadata.deleteBucket(BUCKET_NAME, logger, done);
             });
