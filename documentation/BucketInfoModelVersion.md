@@ -300,6 +300,18 @@ private _bucketLoggingStatus?: BucketLoggingStatus;
 Used for bucket logging
 https://docs.aws.amazon.com/AmazonS3/latest/userguide/ServerLogs.html
 
+## Model version 19
+
+### Properties Added
+
+```javascript
+this._rateLimitConfiguration = rateLimitConfiguration;
+```
+
+### Usage
+
+Used to store the bucket rate limit configuration
+
 ## Model version 20
 
 ### Properties Added
