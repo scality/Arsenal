@@ -17,7 +17,7 @@ import RateLimitConfiguration, { RateLimitConfigurationMetadata } from './RateLi
 // WHEN UPDATING THIS NUMBER, UPDATE BucketInfoModelVersion.md CHANGELOG
 // BucketInfoModelVersion.md can be found in documentation/ at the root
 // of this repository
-const modelVersion = 19;
+const modelVersion = 20;
 
 export type CORS = {
     id: string;
@@ -52,6 +52,19 @@ export type Capabilities = {
 
 export type ACL = OACL & { WRITE: string[] };
 
+/**
+ * Set on a source bucket: the sink sites reading from it, keyed by their identifier. Each value is
+ * empty for now, kept for potential per-sink data later.
+ */
+export type PullReplicationSources = Record<string, object>;
+
+/**
+ * Set on a sink bucket: the source site writing to it, keyed by its identifier. The map could hold
+ * several, currently drctl only writes one. Each value is empty for now, kept for potential per-source
+ * data later.
+ */
+export type PullReplicationSinks = Record<string, object>;
+
 export type BucketMetadata = {
     acl: ACL;
     name: string;
@@ -82,6 +95,8 @@ export type BucketMetadata = {
     quotaMax: bigint | number;
     bucketLoggingStatus?: BucketLoggingStatus;
     rateLimitConfiguration?: RateLimitConfigurationMetadata;
+    pullReplicationSources?: PullReplicationSources;
+    pullReplicationSinks?: PullReplicationSinks;
 };
 
 export type BucketMetadataJSON = Omit<BucketMetadata, 'quotaMax' | 'capabilities'> & {
@@ -121,6 +136,8 @@ export default class BucketInfo implements BucketMetadata {
     private _quotaMax: bigint;
     private _bucketLoggingStatus?: BucketLoggingStatus;
     private _rateLimitConfiguration?: RateLimitConfiguration;
+    private _pullReplicationSources?: PullReplicationSources;
+    private _pullReplicationSinks?: PullReplicationSinks;
 
     /**
      * Represents all bucket information.
@@ -178,6 +195,10 @@ export default class BucketInfo implements BucketMetadata {
      * @param [tags] - bucket tag set
      * @param [capabilities] - capabilities for the bucket
      * @param quotaMax - bucket quota
+     * @param [pullReplicationSources] - set on a source bucket: the sink sites reading from it, keyed by
+     * their identifier
+     * @param [pullReplicationSinks] - set on a sink bucket: the source site writing to it, keyed by its
+     * identifier
      */
     constructor(
         name: string,
@@ -209,6 +230,8 @@ export default class BucketInfo implements BucketMetadata {
         quotaMax?: bigint | number,
         bucketLoggingStatus?: BucketLoggingStatus,
         rateLimitConfiguration?: RateLimitConfiguration,
+        pullReplicationSources?: PullReplicationSources,
+        pullReplicationSinks?: PullReplicationSinks,
     ) {
         assert.strictEqual(typeof name, 'string');
         assert.strictEqual(typeof owner, 'string');
@@ -331,6 +354,14 @@ export default class BucketInfo implements BucketMetadata {
         if (bucketLoggingStatus) {
             assert(bucketLoggingStatus instanceof BucketLoggingStatus);
         }
+        if (pullReplicationSources) {
+            assert.strictEqual(typeof pullReplicationSources, 'object');
+            assert(!Array.isArray(pullReplicationSources));
+        }
+        if (pullReplicationSinks) {
+            assert.strictEqual(typeof pullReplicationSinks, 'object');
+            assert(!Array.isArray(pullReplicationSinks));
+        }
 
         // IF UPDATING PROPERTIES, INCREMENT MODELVERSION NUMBER ABOVE
         this._acl = aclInstance;
@@ -367,6 +398,8 @@ export default class BucketInfo implements BucketMetadata {
 
         this._quotaMax = BigInt(quotaMax || 0n);
         this._rateLimitConfiguration = rateLimitConfiguration;
+        this._pullReplicationSources = pullReplicationSources;
+        this._pullReplicationSinks = pullReplicationSinks;
         return this;
     }
 
@@ -409,6 +442,8 @@ export default class BucketInfo implements BucketMetadata {
             quotaMax: this._quotaMax.toString(),
             bucketLoggingStatus: this._bucketLoggingStatus,
             rateLimitConfiguration: this._rateLimitConfiguration?.getData(),
+            pullReplicationSources: this._pullReplicationSources,
+            pullReplicationSinks: this._pullReplicationSinks,
         };
         const final = this._websiteConfiguration
             ? {
@@ -475,6 +510,8 @@ export default class BucketInfo implements BucketMetadata {
             BigInt(obj.quotaMax || 0n),
             bucketLoggingStatus,
             rateLimitConfiguration,
+            obj.pullReplicationSources,
+            obj.pullReplicationSinks,
         );
     }
 
@@ -527,6 +564,8 @@ export default class BucketInfo implements BucketMetadata {
             BigInt(data._quotaMax || 0n),
             data._bucketLoggingStatus,
             data._rateLimitConfiguration,
+            data._pullReplicationSources,
+            data._pullReplicationSinks,
         );
     }
 
@@ -576,6 +615,8 @@ export default class BucketInfo implements BucketMetadata {
             BigInt(data.quotaMax || 0n),
             bucketLoggingStatus,
             rateLimitConfiguration,
+            data.pullReplicationSources,
+            data.pullReplicationSinks,
         );
     }
 
@@ -1173,5 +1214,67 @@ export default class BucketInfo implements BucketMetadata {
 
     setRateLimitConfiguration(value: RateLimitConfiguration) {
         this._rateLimitConfiguration = value;
+    }
+
+    private static hasPullReplication(replications: Record<string, unknown> | undefined, name?: string): boolean {
+        const entries = replications || {};
+        if (name !== undefined) {
+            return Object.prototype.hasOwnProperty.call(entries, name);
+        }
+        return Object.keys(entries).length > 0;
+    }
+
+    /**
+     * Get the sink sites reading from the bucket, set on a source bucket only
+     * @return - sink site identifiers, or undefined
+     */
+    getPullReplicationSources(): PullReplicationSources | undefined {
+        return this._pullReplicationSources;
+    }
+
+    /**
+     * Set the sink sites reading from the bucket, on a source bucket only
+     * @param pullReplicationSources - sink site identifiers
+     * @return - bucket info instance
+     */
+    setPullReplicationSources(pullReplicationSources: PullReplicationSources) {
+        this._pullReplicationSources = pullReplicationSources;
+        return this;
+    }
+
+    /**
+     * Check if the bucket is a pull replication source
+     * @param [name] - sink site identifier, to check only this sink site
+     * @return - true if the given sink site, or any sink site when none is given, reads from the bucket
+     */
+    isPullReplicationSource(name?: string): boolean {
+        return BucketInfo.hasPullReplication(this._pullReplicationSources, name);
+    }
+
+    /**
+     * Get the source site writing to the bucket, set on a sink bucket only
+     * @return - source site identifier, or undefined
+     */
+    getPullReplicationSinks(): PullReplicationSinks | undefined {
+        return this._pullReplicationSinks;
+    }
+
+    /**
+     * Set the source site writing to the bucket, on a sink bucket only
+     * @param pullReplicationSinks - source site identifier
+     * @return - bucket info instance
+     */
+    setPullReplicationSinks(pullReplicationSinks: PullReplicationSinks) {
+        this._pullReplicationSinks = pullReplicationSinks;
+        return this;
+    }
+
+    /**
+     * Check if the bucket is a pull replication sink
+     * @param [name] - source site identifier, to check only this source site
+     * @return - true if the given source site, or any source site when none is given, writes to the bucket
+     */
+    isPullReplicationSink(name?: string): boolean {
+        return BucketInfo.hasPullReplication(this._pullReplicationSinks, name);
     }
 }

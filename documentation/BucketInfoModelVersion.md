@@ -299,3 +299,34 @@ private _bucketLoggingStatus?: BucketLoggingStatus;
 
 Used for bucket logging
 https://docs.aws.amazon.com/AmazonS3/latest/userguide/ServerLogs.html
+
+## Model version 20
+
+### Properties Added
+
+```javascript
+this._pullReplicationSources = pullReplicationSources;
+this._pullReplicationSinks = pullReplicationSinks;
+```
+
+Both are optional, and set by the Disaster Recovery bootstrap only, never
+through the S3 API:
+
+```javascript
+{
+    // on a source bucket (production site): the sink sites reading from it, keyed by their identifier
+    pullReplicationSources: {
+        '<identifier>': {},
+    },
+    // on a sink bucket (DR site): the source site writing to it, keyed by its
+    // identifier (the map could hold several, but drctl only writes one)
+    pullReplicationSinks: {
+        '<identifier>': {},
+    },
+}
+```
+
+### Usage
+
+Used to lock the versioning and object-lock settings of the buckets replicated
+by pull replication
