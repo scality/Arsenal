@@ -12,9 +12,7 @@ const locations = {
 };
 
 const nonLocalizedFilter = { 'value.dataStoreName': { $nin: ['dr-source'] } };
-const notDeletedFilter = {
-    $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-};
+const notDeletedFilter = { 'value.deleted': { $in: [null, false] } };
 
 describe('MongoClientInterface::hideNonLocalizedVersions', () => {
     let client;
@@ -223,7 +221,7 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             });
             assert.strictEqual(match['value.dataStoreName'], undefined);
             assert.strictEqual(match.$and, undefined);
-            assert.deepStrictEqual(match.$or, notDeletedFilter.$or);
+            assert.deepStrictEqual(match['value.deleted'], notDeletedFilter['value.deleted']);
         });
 
         it('should filter the exact version when one is requested', async () => {
