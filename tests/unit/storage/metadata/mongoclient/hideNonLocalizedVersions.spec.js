@@ -54,19 +54,21 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             );
         }
 
-        // without a cached vFormat, the object is looked up from the metastore
+        // without a cached vFormat, the object is looked up along with it
         function getObjectOnCacheMiss(params, checkFilter) {
             client.bucketVFormatCache.remove('example-bucket');
             const aggregate = sinon.spy(pipeline => {
-                const { $lookup } = pipeline.find(stage => stage.$lookup);
+                const { $lookup } = pipeline.find(stage => stage.$lookup?.from === 'example-bucket');
                 checkFilter($lookup.pipeline[0].$match);
-                return { toArray: () => Promise.resolve([]) };
+                const doc = { bucket: [{}], vFormat: 'v0', obj: [{ value: { key: 'example-object' } }] };
+                return { toArray: () => Promise.resolve([doc]) };
             });
-            sinon.stub(client, 'getCollection').callsFake(() => ({ aggregate }));
+            client.db = { aggregate };
+            sinon.stub(client, 'getCollection').callsFake(() => ({}));
             return new Promise((resolve, reject) =>
                 client.getObject('example-bucket', 'example-object', params, logger, err => {
                     try {
-                        assert(err?.is.NoSuchKey, 'Expected NoSuchKey');
+                        assert.ifError(err);
                         assert.strictEqual(aggregate.callCount, 1);
                         return resolve();
                     } catch (error) {
