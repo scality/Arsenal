@@ -753,8 +753,8 @@ class MongoClientInterface {
      * The same join also covers the cases where the master cannot answer (no
      * master yet, PHD master, or a delete marker as the latest version) by
      * taking in the versions of the key: the master sorts before its own
-     * versions in both formats, so the two lowest keys are the master, if any,
-     * and the latest version behind it.
+     * versions in both formats, and a placeholder master is left out like a
+     * deleted one, so the lowest key left is the answer.
      * @param {String} bucketName bucket name
      * @param {String} objName object name
      * @param {object} params params
@@ -822,18 +822,20 @@ class MongoClientInterface {
                         pipeline: [
                             {
                                 $match: {
-                                    $expr: {
+                                    '$expr': {
                                         $or: [
                                             { $eq: ['$_id', '$$m'] },
                                             { $and: [{ $gt: ['$_id', '$$lo'] }, { $lt: ['$_id', '$$hi'] }] },
                                         ],
                                     },
                                     ...notDeleted,
+                                    // only a master is ever a placeholder
+                                    'value.isPHD': { $ne: true },
                                     ...localizedFilter,
                                 },
                             },
                             { $sort: { _id: 1 } },
-                            { $limit: 2 },
+                            { $limit: 1 },
                         ],
                         as: 'obj',
                     },
@@ -860,12 +862,6 @@ class MongoClientInterface {
         log: werelogs.Logger,
         cb: ArsenalCallback<{ bucket: string; obj?: ObjectMDData }>,
     ) {
-        const [keyV0, keyV1] = params?.versionId
-            ? [
-                  formatVersionKey(objName, params.versionId, BUCKET_VERSIONS.v0),
-                  formatVersionKey(objName, params.versionId, BUCKET_VERSIONS.v1),
-              ]
-            : [formatMasterKey(objName, BUCKET_VERSIONS.v0), formatMasterKey(objName, BUCKET_VERSIONS.v1)];
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
         m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
             { $match: { _id: bucketName } },
@@ -883,11 +879,7 @@ class MongoClientInterface {
                     this.bucketVFormatCache.add(bucketName, vFormat);
 
                     const bucket = bucketInfoFromMetastoreDoc(doc).serialize();
-                    const [first, second] = doc.obj;
-                    const master = first?._id === (vFormat === BUCKET_VERSIONS.v1 ? keyV1 : keyV0) ? first : undefined;
-                    // an absent or placeholder master resolves to the latest
-                    // version, which the join brought back along with it
-                    const value = master && !master.value.isPHD ? master.value : (master ? second : first)?.value;
+                    const value = doc.obj[0]?.value;
                     if (!value) {
                         return cb(null, { bucket });
                     }
@@ -1809,12 +1801,12 @@ class MongoClientInterface {
     ) {
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
         const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
-        const knownVFormat = this.getKnownBucketVFormat(bucketName);
-        return async.waterfall(
-            [
-                async () => {
-                    try {
-                        if (!knownVFormat) {
+        const vFormat = this.getKnownBucketVFormat(bucketName);
+        if (!vFormat) {
+            return async.waterfall(
+                [
+                    async () => {
+                        try {
                             // The key format has to be read from the metastore,
                             // the object comes along in the same round trip.
                             // Starting from the bucket name rather than from its
@@ -1843,67 +1835,93 @@ class MongoClientInterface {
                                 this.bucketVFormatCache.add(bucketName, vFormat);
                             }
                             return { vFormat, doc: res.obj[0] };
+                        } catch (err) {
+                            log.error('getObject: error getting object', {
+                                bucket: bucketName,
+                                object: objName,
+                                error: (err as Error).message,
+                            });
+                            throw errors.InternalError;
                         }
-
-                        const key = params?.versionId
-                            ? formatVersionKey(objName, params.versionId, knownVFormat)
-                            : formatMasterKey(objName, knownVFormat);
-                        const doc = await c.findOne(
-                            {
-                                _id: key,
-                                // filtering out objects flagged for deletion
-                                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-                                ...nonLocalizedFilter,
-                            },
-                            {},
-                        );
-                        return { vFormat: knownVFormat, doc };
-                    } catch (err) {
-                        log.error('getObject: error getting object', {
-                            bucket: bucketName,
-                            object: objName,
-                            error: (err as Error).message,
-                        });
-                        throw errors.InternalError;
+                    },
+                    ({ doc }, next) => {
+                        // the lookup already resolved the latest version
+                        if (!doc) {
+                            return next(errorInstances.NoSuchKey);
+                        }
+                        MongoUtils.unserialize(doc.value);
+                        return next(null, doc.value);
+                    },
+                ],
+                (err: ArsenalError | null | undefined, result?: ObjectMDData) => {
+                    if (err) {
+                        return cb(err);
                     }
+                    return cb(null, result!);
                 },
-                ({ vFormat, doc }, next) => {
-                    if (!doc && params && params.versionId) {
-                        return next(errorInstances.NoSuchKey);
-                    }
-                    // If no master found then object is either non existent
-                    // or last version is delete marker
-                    if (!doc || doc.value.isPHD) {
-                        // ignore hideNonLocalizedVersions: the master is the latest localized version
-                        this.getLatestVersion(c, objName, vFormat, log, (err, value?) => {
-                            if (err?.is.NoSuchKey) {
-                                return next(err);
-                            }
+            );
+        }
 
-                            if (err) {
-                                log.error('getLatestVersion: getting latest version', {
-                                    bucket: bucketName,
-                                    object: objName,
-                                    error: err.message,
-                                });
-
-                                return next(errors.InternalError);
-                            }
-
-                            return next(null, value);
-                        });
-                        return undefined;
+        // filtering out objects flagged for deletion
+        const notDeleted = {
+            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+        };
+        const onError = err => {
+            log.error('getObject: error getting object', {
+                bucket: bucketName,
+                object: objName,
+                error: err.message,
+            });
+            return cb(errors.InternalError);
+        };
+        if (params?.versionId) {
+            return c
+                .findOne({
+                    _id: formatVersionKey(objName, params.versionId, vFormat),
+                    ...notDeleted,
+                    ...nonLocalizedFilter,
+                })
+                .then(doc => {
+                    if (!doc) {
+                        return cb(errorInstances.NoSuchKey);
                     }
                     MongoUtils.unserialize(doc.value);
-                    return next(null, doc.value);
-                },
-            ],
-            (err: ArsenalError | null | undefined, result?: ObjectMDData) => {
-                if (err) {
-                    return cb(err);
-                }
-                return cb(null, result!);
-            },
+                    return cb(null, doc.value);
+                }, onError);
+        }
+
+        // one read over the master and the versions of the key, which an
+        // absent or placeholder master resolves to: the master sorts before
+        // its own versions, and a placeholder master is left out like a
+        // deleted one, so the lowest key left is the answer
+        const masterKey = formatMasterKey(objName, vFormat);
+        // version id is added at the end of the key so giving it an empty
+        // string gives us the first key in the range
+        const versionKey = formatVersionKey(objName, VID_NONE, vFormat);
+        // v0 keeps the master in the same range as the versions, so it is the
+        // bound to start from
+        const lo = vFormat === BUCKET_VERSIONS.v0 ? masterKey : versionKey;
+        const and: MongoDocument[] = [{ $or: [{ _id: masterKey }, { _id: { $gt: lo, $lt: inc(versionKey) } }] }];
+        if (this.nonLocalizedQuery && !params?.hideNonLocalizedVersions) {
+            // the master is the latest localized version, so it is kept
+            // wherever it lives; the versions behind it are not
+            and.push({ $or: [{ _id: masterKey }, this.nonLocalizedQuery] });
+        }
+        return (
+            c
+                // only a master is ever a placeholder
+                .find({ ...notDeleted, ...nonLocalizedFilter, 'value.isPHD': { $ne: true }, '$and': and })
+                .sort({ _id: 1 })
+                .limit(1)
+                .toArray()
+                .then(docs => {
+                    const value = docs[0]?.value;
+                    if (!value) {
+                        return cb(errorInstances.NoSuchKey);
+                    }
+                    MongoUtils.unserialize(value);
+                    return cb(null, value);
+                }, onError)
         );
     }
 

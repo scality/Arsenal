@@ -17,7 +17,7 @@ describe('MongoClientInterface:getObjectNoVer', () => {
     beforeEach(done => {
         sinon.stub(utils, 'formatMasterKey').callsFake(() => 'example-master-key');
         sinon.stub(utils, 'formatVersionKey').callsFake(() => 'example-version-key');
-        // a cached vFormat is what sends getObject down the findOne path
+        // a cached vFormat is what sends getObject down the find path
         client.bucketVFormatCache.add('example-bucket', 'v0');
         return done();
     });
@@ -39,25 +39,35 @@ describe('MongoClientInterface:getObjectNoVer', () => {
         });
     });
 
-    it('should look up the latest v0 version when the bucket is not in the metastore', done => {
+    it('should throw noSuchKey without a second query when the bucket is not in the metastore', done => {
         client.bucketVFormatCache.remove('example-bucket');
         client.db = { aggregate: () => ({ toArray: () => Promise.resolve([{ bucket: [], obj: [] }]) }) };
         sinon.stub(client, 'getCollection').callsFake(() => ({}));
-        const getLatestVersion = sinon
-            .stub(client, 'getLatestVersion')
-            .callsFake((...args) => args[4](errors.NoSuchKey));
+        const getLatestVersion = sinon.spy(client, 'getLatestVersion');
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.NoSuchKey);
-            assert.strictEqual(getLatestVersion.firstCall.args[2], 'v0');
+            assert.strictEqual(getLatestVersion.callCount, 0);
             return done();
         });
     });
 
-    it('should fail when findOne fails', done => {
-        const collection = {
-            findOne: () => Promise.reject(errors.InternalError),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
+    // the warm path reads the master and the versions of the key in one find
+    let limit;
+    const stubFind = (docs, error) => {
+        limit = sinon.stub().returns({
+            toArray: () => (error ? Promise.reject(error) : Promise.resolve(docs)),
+        });
+        const find = sinon.stub().callsFake(() => ({ sort: () => ({ limit }) }));
+        sinon.stub(client, 'getCollection').callsFake(() => ({ find }));
+        sinon.spy(client, 'getLatestVersion');
+        return find;
+    };
+
+    const master = { _id: 'example-master-key', value: { isPHD: false, last: true } };
+    const version = { _id: 'example-version-key1', value: { last: false } };
+
+    it('should fail when the find fails', done => {
+        stubFind(null, errors.InternalError);
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
             return done();
@@ -65,68 +75,63 @@ describe('MongoClientInterface:getObjectNoVer', () => {
     });
 
     it('should throw noSuchKey when no documents found', done => {
-        const collection = {
-            findOne: () => Promise.resolve(null),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.NoSuchKey));
+        const find = stubFind([]);
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.NoSuchKey);
+            assert.strictEqual(find.callCount, 1);
+            assert.strictEqual(client.getLatestVersion.callCount, 0);
             return done();
         });
     });
 
-    it('should fail when getLatestVersion fails', done => {
-        const doc = {
-            value: {
-                isPHD: true,
-            },
-        };
-        const collection = {
-            findOne: () => Promise.resolve(doc),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.InternalError));
+    // a PHD master is left out by the query itself, so the first document
+    // read is the answer
+    it('should read a single document that is not a PHD', done => {
+        const find = stubFind([version]);
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
-            assert.deepStrictEqual(err, errors.InternalError);
+            assert.ifError(err);
+            assert.deepStrictEqual(find.firstCall.args[0]['value.isPHD'], { $ne: true });
+            assert(limit.calledOnceWith(1));
             return done();
         });
     });
 
-    it('should return latest version when master is PHD', done => {
-        const doc = {
-            value: {
-                isPHD: true,
-                last: false,
-            },
-        };
-        const collection = {
-            findOne: () => Promise.resolve(doc),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
-        doc.value.last = true;
-        sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](null, doc.value));
+    it('should return the latest version when there is no master', done => {
+        const find = stubFind([version]);
         client.getObject('example-bucket', 'example-object', {}, logger, (err, res) => {
-            assert.deepStrictEqual(err, null);
-            assert.deepStrictEqual(res, doc.value);
+            assert.ifError(err);
+            assert.deepStrictEqual(res, version.value);
+            assert.strictEqual(find.callCount, 1);
+            assert.strictEqual(client.getLatestVersion.callCount, 0);
             return done();
         });
     });
 
     it('should return master', done => {
-        const doc = {
-            value: {
-                isPHD: false,
-                last: true,
-            },
-        };
-        const collection = {
-            findOne: () => Promise.resolve(doc),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
+        const find = stubFind([master]);
         client.getObject('example-bucket', 'example-object', {}, logger, (err, res) => {
-            assert.deepStrictEqual(err, null);
-            assert.deepStrictEqual(res, doc.value);
+            assert.ifError(err);
+            assert.deepStrictEqual(res, master.value);
+            assert.strictEqual(find.callCount, 1);
+            return done();
+        });
+    });
+
+    it('should return the requested version with a single findOne', done => {
+        const findOne = sinon.stub().resolves(version);
+        sinon.stub(client, 'getCollection').callsFake(() => ({ findOne }));
+        client.getObject('example-bucket', 'example-object', { versionId: '1' }, logger, (err, res) => {
+            assert.ifError(err);
+            assert.deepStrictEqual(res, version.value);
+            assert.strictEqual(findOne.callCount, 1);
+            return done();
+        });
+    });
+
+    it('should throw noSuchKey when the requested version does not exist', done => {
+        sinon.stub(client, 'getCollection').callsFake(() => ({ findOne: () => Promise.resolve(null) }));
+        client.getObject('example-bucket', 'example-object', { versionId: '1' }, logger, err => {
+            assert.deepStrictEqual(err, errors.NoSuchKey);
             return done();
         });
     });
