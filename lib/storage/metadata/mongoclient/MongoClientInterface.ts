@@ -2074,19 +2074,29 @@ class MongoClientInterface {
      */
     private latestVersionFilter(objName: string, vFormat: string, hideNonLocalizedVersions?: boolean): MongoDocument {
         const { master, lo, hi } = latestVersionKeys(objName, vFormat);
-        const and: MongoDocument[] = [{ $or: [{ _id: master }, { _id: { $gt: lo, $lt: hi } }] }];
+        const filter: MongoDocument = {
+            ...NOT_DELETED_FILTER,
+            ...(hideNonLocalizedVersions ? this.nonLocalizedQuery : null),
+            // only a master is ever a placeholder
+            'value.isPHD': { $ne: true },
+        };
+        const and: MongoDocument[] = [];
+        if (vFormat === BUCKET_VERSIONS.v0) {
+            // the master leads its own versions: a single range, a single
+            // index scan
+            filter._id = { $gte: master, $lt: hi };
+        } else {
+            and.push({ $or: [{ _id: master }, { _id: { $gt: lo, $lt: hi } }] });
+        }
         if (this.nonLocalizedQuery && !hideNonLocalizedVersions) {
             // the master is the latest localized version, so it is kept
             // wherever it lives; the versions behind it are not
             and.push({ $or: [{ _id: master }, this.nonLocalizedQuery] });
         }
-        return {
-            ...NOT_DELETED_FILTER,
-            ...(hideNonLocalizedVersions ? this.nonLocalizedQuery : null),
-            // only a master is ever a placeholder
-            'value.isPHD': { $ne: true },
-            '$and': and,
-        };
+        if (and.length) {
+            filter.$and = and;
+        }
+        return filter;
     }
 
     /**
