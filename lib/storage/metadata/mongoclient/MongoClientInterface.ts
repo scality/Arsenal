@@ -1836,7 +1836,7 @@ class MongoClientInterface {
         cb: ArsenalCallback<ObjectMDData>,
     ) {
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
-        const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
+        const hideNonLocalized = params?.hideNonLocalizedVersions && this.nonLocalizedLocations.size > 0;
         const knownVFormat = this.getKnownBucketVFormat(bucketName);
         return async.waterfall(
             [
@@ -1876,14 +1876,18 @@ class MongoClientInterface {
                         const key = params?.versionId
                             ? formatVersionKey(objName, params.versionId, knownVFormat)
                             : formatMasterKey(objName, knownVFormat);
-                        const doc = await c.findOne(
-                            {
-                                _id: key,
-                                ...NOT_DELETED_FILTER,
-                                ...nonLocalizedFilter,
-                            },
-                            {},
-                        );
+                        // Query on _id alone so MongoDB can use its EXPRESS_IXSCAN plan:
+                        // NOT_DELETED_FILTER and the non-localized filter are applied here instead.
+                        const doc = await c.findOne({ _id: key }, {});
+                        const value = doc?.value;
+                        if (
+                            (value?.deleted !== undefined && value?.deleted !== null && value?.deleted !== false) ||
+                            (hideNonLocalized &&
+                                value?.dataStoreName !== undefined &&
+                                this.nonLocalizedLocations.has(value.dataStoreName))
+                        ) {
+                            return { vFormat: knownVFormat, doc: null };
+                        }
                         return { vFormat: knownVFormat, doc };
                     } catch (err) {
                         log.error('getObject: error getting object', {
