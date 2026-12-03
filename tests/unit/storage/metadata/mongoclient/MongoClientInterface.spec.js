@@ -1635,6 +1635,165 @@ describe('MongoClientInterface, getBucketVFormat', () => {
             }
         });
     });
+
+    [
+        ['the users bucket', constants.usersBucket],
+        ['PENSIEVE', 'PENSIEVE'],
+        ['an MPU shadow bucket', `${constants.mpuBucketPrefix}test-bucket-vformat`],
+    ].forEach(([description, bucketName]) => {
+        it(`should know the key format of ${description} without reading it`, done => {
+            client.bucketVFormatCache.remove(bucketName);
+            const findOne = sandbox.spy(Collection.prototype, 'findOne');
+            client.getBucketVFormat(bucketName, logger, (err, vFormat) => {
+                assert.ifError(err);
+                assert.strictEqual(vFormat, BucketVersioningKeyFormat.v0);
+                assert.strictEqual(findOne.callCount, 0);
+                done();
+            });
+        });
+    });
+
+    it('should read an object from an MPU shadow bucket with a single findOne', done => {
+        const bucketName = `${constants.mpuBucketPrefix}test-bucket-vformat`;
+        const objName = 'test-object';
+        // shadow buckets are v0 whatever the default
+        client.defaultBucketKeyFormat = BucketVersioningKeyFormat.v1;
+        async.series(
+            [
+                next => createBucket(client, bucketName, false, next),
+                next => client.putObject(bucketName, objName, makeObjectMD(objName), {}, logger, err => next(err)),
+                next => {
+                    client.bucketVFormatCache.remove(bucketName);
+                    const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+                    const findOne = sandbox.spy(Collection.prototype, 'findOne');
+                    client.getObject(bucketName, objName, null, logger, (err, res) => {
+                        assert.ifError(err);
+                        assert.strictEqual(res.key, objName);
+                        assert.strictEqual(aggregate.callCount, 0);
+                        assert.strictEqual(findOne.callCount, 1);
+                        next();
+                    });
+                },
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
+
+    it('should not cache the key format of an MPU shadow bucket', done => {
+        const bucketName = `${constants.mpuBucketPrefix}test-bucket-vformat-nocache`;
+        async.series(
+            [
+                next => createBucket(client, bucketName, false, next),
+                next => {
+                    assert.strictEqual(client.bucketVFormatCache.get(bucketName), undefined);
+                    client.getBucketAttributes(bucketName, logger, err => {
+                        assert.ifError(err);
+                        assert.strictEqual(client.bucketVFormatCache.get(bucketName), undefined);
+                        next();
+                    });
+                },
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
+
+    it('should read only the key format of the bucket', done => {
+        const bucketName = 'test-bucket-vformat-projection';
+        client.defaultBucketKeyFormat = BucketVersioningKeyFormat.v1;
+        async.series(
+            [
+                next => createBucket(client, bucketName, false, next),
+                next => {
+                    client.bucketVFormatCache.remove(bucketName);
+                    const findOne = sandbox.spy(Collection.prototype, 'findOne');
+                    client.getBucketVFormat(bucketName, logger, (err, vFormat) => {
+                        assert.ifError(err);
+                        assert.strictEqual(vFormat, BucketVersioningKeyFormat.v1);
+                        assert.deepStrictEqual(findOne.firstCall.args[1].projection, { vFormat: 1 });
+                        assert.strictEqual(client.bucketVFormatCache.get(bucketName), BucketVersioningKeyFormat.v1);
+                        next();
+                    });
+                },
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
+
+    it('should cache the key format read by getBucketAttributes', done => {
+        const bucketName = 'test-bucket-vformat-attributes';
+        client.defaultBucketKeyFormat = BucketVersioningKeyFormat.v1;
+        async.series(
+            [
+                next => createBucket(client, bucketName, false, next),
+                next => {
+                    client.bucketVFormatCache.remove(bucketName);
+                    client.getBucketAttributes(bucketName, logger, err => {
+                        assert.ifError(err);
+                        assert.strictEqual(client.bucketVFormatCache.get(bucketName), BucketVersioningKeyFormat.v1);
+                        next();
+                    });
+                },
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
+
+    it('should not cache the key formats read by getBucketInfos', done => {
+        const bucketName = 'test-bucket-vformat-infos';
+        async.series(
+            [
+                next => createBucket(client, bucketName, false, next),
+                next => {
+                    client.bucketVFormatCache.remove(bucketName);
+                    client.getBucketInfos(logger, (err, res) => {
+                        assert.ifError(err);
+                        assert(res.bucketInfos.some(bucketInfo => bucketInfo.getName() === bucketName));
+                        assert.strictEqual(client.bucketVFormatCache.get(bucketName), undefined);
+                        next();
+                    });
+                },
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
+
+    const malformedBucket = { ...baseBucket.makeSerializable(), versioningConfiguration: { Status: 'Bogus' } };
+
+    it('should return an InternalError once when the bucket document is malformed', done => {
+        sandbox.stub(client, 'getCollection').returns({
+            findOne: () => Promise.resolve({ _id: 'test-bucket-malformed', value: malformedBucket }),
+        });
+        client.getBucketAttributes('test-bucket-malformed', logger, err => {
+            assert(err?.is.InternalError, 'Expected InternalError');
+            done();
+        });
+    });
+
+    it('should return an InternalError from getBucketInfos when a bucket document is malformed', done => {
+        const bucketName = 'test-bucket-infos-malformed';
+        async.series(
+            [
+                next => createBucket(client, bucketName, false, next),
+                next => {
+                    sandbox.stub(client, 'getCollection').returns({
+                        findOne: () => Promise.resolve({ _id: bucketName, value: malformedBucket }),
+                    });
+                    client.getBucketInfos(logger, err => {
+                        sandbox.restore();
+                        assert(err?.is.InternalError, 'Expected InternalError');
+                        next();
+                    });
+                },
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
 });
 
 describe('MongoClientInterface, readUUID', () => {

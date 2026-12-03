@@ -128,12 +128,12 @@ describe('MongoClientInterface:metadata.getBucketInfos', () => {
         await checkBuckets(metadata);
     });
 
-    it('should fail on getBucketAttributes error', async () => {
+    it('should fail when a bucket cannot be read', async () => {
         sinon
-            .stub(metadata.client, 'getBucketAttributes')
+            .stub(metadata.client, '_getBucketAttributes')
             .callThrough()
             .onSecondCall()
-            .callsArgWith(2, new Error('error'));
+            .callsArgWith(3, new Error('error'));
 
         try {
             await metadata.getBucketInfos(logger);

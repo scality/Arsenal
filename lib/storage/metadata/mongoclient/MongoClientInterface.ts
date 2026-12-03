@@ -94,6 +94,21 @@ function inc(str) {
 const NOT_DELETED_FILTER = { 'value.deleted': { $in: [null, false] } };
 
 /**
+ * The users bucket, PENSIEVE and the MPU shadow buckets are always created
+ * with the v0 key format, so their format is known from their name alone.
+ */
+function getBucketVFormatFromName(bucketName: string): BucketVersioningFormat | undefined {
+    if (
+        bucketName === constants.usersBucket ||
+        bucketName === PENSIEVE ||
+        bucketName.startsWith(constants.mpuBucketPrefix)
+    ) {
+        return BUCKET_VERSIONS.v0;
+    }
+    return undefined;
+}
+
+/**
  * Builds the write marking an object as deleted: it rewrites the whole `value`
  * server-side, so that the oplog event carries the object metadata (delete
  * events carry none) without a client-side read.
@@ -536,14 +551,8 @@ class MongoClientInterface {
         ).makeSerializable();
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
 
-        let vFormat = this.defaultBucketKeyFormat;
-        if (
-            bucketName === constants.usersBucket ||
-            bucketName === PENSIEVE ||
-            bucketName.startsWith(constants.mpuBucketPrefix)
-        ) {
-            vFormat = BUCKET_VERSIONS.v0;
-        }
+        const namedVFormat = getBucketVFormatFromName(bucketName);
+        const vFormat = namedVFormat || this.defaultBucketKeyFormat;
 
         const payload = {
             $setOnInsert: {
@@ -589,8 +598,10 @@ class MongoClientInterface {
                     log.debug('createBucket: bucket already exists in metastore', { bucketName, result });
                     throw errors.BucketAlreadyExists;
                 }
-                // caching bucket vFormat
-                this.bucketVFormatCache.add(bucketName, vFormat);
+                // caching bucket vFormat, unless it is known from the name
+                if (!namedVFormat) {
+                    this.bucketVFormatCache.add(bucketName, vFormat);
+                }
                 // NOTE: We do not need to create a collection for
                 // "constants.usersBucket" and "PENSIEVE" since it has already
                 // been created
@@ -648,30 +659,77 @@ class MongoClientInterface {
      * @return {undefined}
      */
     getBucketAttributes(bucketName: string, log: werelogs.Logger, cb: ArsenalCallback<BucketInfo>) {
+        this._getBucketAttributes(bucketName, undefined, log, (err, doc?) => {
+            if (err) {
+                return cb(err);
+            }
+            // a malformed document throws, which would escape as an unhandled
+            // rejection; cb stays out of the try, so it cannot be called twice
+            let bucketInfo: BucketInfo;
+            try {
+                bucketInfo = bucketInfoFromMetastoreDoc(doc!);
+            } catch (err) {
+                log.error('getBucketAttributes: error reading bucket attributes', {
+                    bucket: bucketName,
+                    error: reshapeExceptionError(err as ErrorLike),
+                });
+                return cb(errors.InternalError);
+            }
+            // the key format comes along: cache it for the object operations
+            // that usually follow, unless it is known from the name
+            if (!getBucketVFormatFromName(bucketName)) {
+                this.bucketVFormatCache.add(bucketName, doc!.vFormat || BUCKET_VERSIONS.v0);
+            }
+            return cb(null, bucketInfo);
+        });
+        return undefined;
+    }
+
+    /**
+     * Reads the metastore document of a bucket
+     * @param {String} bucketName bucket name
+     * @param {Object} [projection] fields to read, the whole document by default
+     * @param {Object} log logger
+     * @param {Function} cb callback
+     * @return {undefined}
+     */
+    _getBucketAttributes(
+        bucketName: string,
+        projection: Record<string, 1> | undefined,
+        log: werelogs.Logger,
+        cb: ArsenalCallback<BucketMetastoreDocument>,
+    ) {
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.findOne({
-            _id: bucketName,
-        })
-            .then(doc => {
+        m.findOne({ _id: bucketName }, { projection }).then(
+            doc => {
                 if (!doc) {
                     return cb(errors.NoSuchBucket);
                 }
-                return cb(null, bucketInfoFromMetastoreDoc(doc));
-            })
-            .catch(err => {
-                log.error('getBucketAttributes: error getting bucket attributes', { error: err.message });
+                return cb(null, doc);
+            },
+            err => {
+                log.error('getBucketAttributes: error getting bucket attributes', {
+                    bucket: bucketName,
+                    error: err.message,
+                });
                 return cb(errors.InternalError);
-            });
+            },
+        );
         return undefined;
     }
 
     /**
      * Gets the bucket key format when it is known without querying the
-     * metastore, keeping track of the cache hit ratio.
+     * metastore, from the bucket name or from the cache, keeping track of the
+     * cache hit ratio.
      * @param {String} bucketName bucket name
      * @return {String|undefined} the bucket key format, if known
      */
     getKnownBucketVFormat(bucketName: string): BucketVersioningFormat | undefined {
+        const namedVFormat = getBucketVFormatFromName(bucketName);
+        if (namedVFormat) {
+            return namedVFormat;
+        }
         const cachedVFormat = this.bucketVFormatCache.get(bucketName);
         if (cachedVFormat) {
             this.cacheHit++;
@@ -693,23 +751,17 @@ class MongoClientInterface {
         if (knownVFormat) {
             return cb(null, knownVFormat);
         }
-        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.findOne({
-            _id: bucketName,
-        })
-            .then(doc => {
-                if (!doc) {
-                    return cb(null, BUCKET_VERSIONS.v0);
-                }
-                const vFormat = doc.vFormat || BUCKET_VERSIONS.v0;
-                this.bucketVFormatCache.add(bucketName, vFormat);
-                return cb(null, vFormat);
-            })
-            .catch(err => {
-                log.error('getBucketVFormat: error getting bucket vFormat', { bucket: bucketName, error: err.message });
-                return cb(errors.InternalError);
-            });
-        return undefined;
+        return this._getBucketAttributes(bucketName, { vFormat: 1 }, log, (err, doc?) => {
+            if (err?.is.NoSuchBucket) {
+                return cb(null, BUCKET_VERSIONS.v0);
+            }
+            if (err) {
+                return cb(err);
+            }
+            const vFormat = doc!.vFormat || BUCKET_VERSIONS.v0;
+            this.bucketVFormatCache.add(bucketName, vFormat);
+            return cb(null, vFormat);
+        });
     }
 
     /**
@@ -3163,7 +3215,9 @@ class MongoClientInterface {
                         // master from versions and searching for VID_SEP
                         // does not work because there cannot be null bytes
                         // in $regex
-                        return this.getBucketAttributes(bucketName, log, (err, bucketInfo?) => {
+                        // not through getBucketAttributes(), which caches the
+                        // key format: walking every bucket would evict those in use
+                        return this._getBucketAttributes(bucketName, undefined, log, (err, doc?) => {
                             if (err?.is?.NoSuchBucket) {
                                 // Skip bucket if not found: can happen if bucket has just been removed
                                 return next();
@@ -3175,8 +3229,18 @@ class MongoClientInterface {
                                 });
                                 return next(errors.InternalError);
                             }
+                            let bucketInfo: BucketInfo;
+                            try {
+                                bucketInfo = bucketInfoFromMetastoreDoc(doc!);
+                            } catch (err) {
+                                log.error('failed to read bucket attributes', {
+                                    bucketName,
+                                    error: reshapeExceptionError(err as ErrorLike),
+                                });
+                                return next(errors.InternalError);
+                            }
                             bucketCount++;
-                            bucketInfos!.push(bucketInfo!);
+                            bucketInfos!.push(bucketInfo);
                             return next();
                         });
                     },
