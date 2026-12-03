@@ -17,22 +17,37 @@ describe('MongoClientInterface:getObjectNoVer', () => {
     beforeEach(done => {
         sinon.stub(utils, 'formatMasterKey').callsFake(() => 'example-master-key');
         sinon.stub(utils, 'formatVersionKey').callsFake(() => 'example-version-key');
+        // a cached vFormat is what sends getObject down the findOne path
+        client.bucketVFormatCache.add('example-bucket', 'v0');
         return done();
     });
 
     afterEach(done => {
         sinon.restore();
+        client.bucketVFormatCache.remove('example-bucket');
         return done();
     });
 
-    it('should fail when getBucketVFormat fails', done => {
+    it('should fail when the metastore aggregation fails', done => {
+        client.bucketVFormatCache.remove('example-bucket');
         const collection = {
-            findOne: (filter, params, cb) => cb(null, {}),
+            aggregate: () => ({ toArray: () => Promise.reject(errors.InternalError) }),
         };
         sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(errors.InternalError));
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
+            return done();
+        });
+    });
+
+    it('should throw noSuchKey when the bucket is not in the metastore', done => {
+        client.bucketVFormatCache.remove('example-bucket');
+        const collection = {
+            aggregate: () => ({ toArray: () => Promise.resolve([]) }),
+        };
+        sinon.stub(client, 'getCollection').callsFake(() => collection);
+        client.getObject('example-bucket', 'example-object', {}, logger, err => {
+            assert.deepStrictEqual(err, errors.NoSuchKey);
             return done();
         });
     });
@@ -42,7 +57,6 @@ describe('MongoClientInterface:getObjectNoVer', () => {
             findOne: () => Promise.reject(errors.InternalError),
         };
         sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
             return done();
@@ -54,7 +68,6 @@ describe('MongoClientInterface:getObjectNoVer', () => {
             findOne: () => Promise.resolve(null),
         };
         sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.NoSuchKey));
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.NoSuchKey);
@@ -72,7 +85,6 @@ describe('MongoClientInterface:getObjectNoVer', () => {
             findOne: () => Promise.resolve(doc),
         };
         sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.InternalError));
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
@@ -91,7 +103,6 @@ describe('MongoClientInterface:getObjectNoVer', () => {
             findOne: () => Promise.resolve(doc),
         };
         sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
         doc.value.last = true;
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](null, doc.value));
         client.getObject('example-bucket', 'example-object', {}, logger, (err, res) => {
@@ -112,7 +123,6 @@ describe('MongoClientInterface:getObjectNoVer', () => {
             findOne: () => Promise.resolve(doc),
         };
         sinon.stub(client, 'getCollection').callsFake(() => collection);
-        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
         client.getObject('example-bucket', 'example-object', {}, logger, (err, res) => {
             assert.deepStrictEqual(err, null);
             assert.deepStrictEqual(res, doc.value);
