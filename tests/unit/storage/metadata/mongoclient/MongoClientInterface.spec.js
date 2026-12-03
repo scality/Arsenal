@@ -2,7 +2,7 @@ const async = require('async');
 const assert = require('assert');
 const werelogs = require('werelogs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
-const { Collection } = require('mongodb');
+const { Collection, Db } = require('mongodb');
 const sinon = require('sinon');
 const constants = require('../../../../../lib/constants');
 const errors = require('../../../../../lib/errors').default;
@@ -2004,8 +2004,8 @@ describe('MongoClientInterface, getObject', () => {
 
     it('should handle MongoDB aggregate error in getObject', done => {
         client.bucketVFormatCache.remove(bucketName);
-        sandbox.stub(client, 'getCollection').returns({
-            aggregate: () => ({ toArray: () => Promise.reject(new Error('Simulated MongoDB error')) }),
+        sandbox.stub(client.db, 'aggregate').returns({
+            toArray: () => Promise.reject(new Error('Simulated MongoDB error')),
         });
 
         client.getObject(bucketName, objName, null, logger, err => {
@@ -2332,7 +2332,7 @@ describe('MongoClientInterface, getObject vFormat cache', () => {
     });
 
     it('should return NoSuchKey when the bucket does not exist', done => {
-        const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+        const aggregate = sandbox.spy(Db.prototype, 'aggregate');
 
         client.getObject('non-existent-bucket', objName, null, logger, (err, res) => {
             assert(err?.is.NoSuchKey, 'Expected NoSuchKey');
@@ -2340,6 +2340,33 @@ describe('MongoClientInterface, getObject vFormat cache', () => {
             assert.strictEqual(aggregate.callCount, 1);
             done();
         });
+    });
+
+    it('should read a collection with no metastore entry as v0, without caching it', done => {
+        const orphanName = 'test-bucket-getobject-no-metastore';
+        async.series(
+            [
+                // writes go through getBucketVFormat(), which takes such a collection as v0
+                next => client.putObject(orphanName, objName, makeObjectMD(objName), {}, logger, err => next(err)),
+                next => {
+                    const aggregate = sandbox.spy(Db.prototype, 'aggregate');
+                    const find = sandbox.spy(Collection.prototype, 'find');
+                    client.getObject(orphanName, objName, null, logger, (err, res) => {
+                        assert.ifError(err);
+                        assert.strictEqual(res.key, objName);
+                        assert.strictEqual(aggregate.callCount, 1);
+                        assert.strictEqual(find.callCount, 0);
+                        assert.strictEqual(client.bucketVFormatCache.get(orphanName), undefined);
+                        next();
+                    });
+                },
+            ],
+            err =>
+                client
+                    .getCollection(orphanName)
+                    .drop()
+                    .then(() => done(err), done),
+        );
     });
 
     [BucketVersioningKeyFormat.v0, BucketVersioningKeyFormat.v1].forEach(vFormat => {
@@ -2414,7 +2441,7 @@ describe('MongoClientInterface, getObject vFormat cache', () => {
             });
 
             it('should issue a single aggregation and no findOne', done => {
-                const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+                const aggregate = sandbox.spy(Db.prototype, 'aggregate');
                 const findOne = sandbox.spy(Collection.prototype, 'findOne');
                 const find = sandbox.spy(Collection.prototype, 'find');
 
@@ -2454,7 +2481,7 @@ describe('MongoClientInterface, getObject vFormat cache', () => {
             it('should issue a plain findOne once the vFormat is cached', done => {
                 client.getObject(bucketName, objName, null, logger, err => {
                     assert.ifError(err);
-                    const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+                    const aggregate = sandbox.spy(Db.prototype, 'aggregate');
                     const findOne = sandbox.spy(Collection.prototype, 'findOne');
 
                     client.getObject(bucketName, objName, null, logger, err => {

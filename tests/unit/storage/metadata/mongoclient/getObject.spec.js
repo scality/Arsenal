@@ -25,29 +25,30 @@ describe('MongoClientInterface:getObjectNoVer', () => {
     afterEach(done => {
         sinon.restore();
         client.bucketVFormatCache.remove('example-bucket');
+        client.db = null;
         return done();
     });
 
     it('should fail when the metastore aggregation fails', done => {
         client.bucketVFormatCache.remove('example-bucket');
-        const collection = {
-            aggregate: () => ({ toArray: () => Promise.reject(errors.InternalError) }),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
+        client.db = { aggregate: () => ({ toArray: () => Promise.reject(errors.InternalError) }) };
+        sinon.stub(client, 'getCollection').callsFake(() => ({}));
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
             return done();
         });
     });
 
-    it('should throw noSuchKey when the bucket is not in the metastore', done => {
+    it('should look up the latest v0 version when the bucket is not in the metastore', done => {
         client.bucketVFormatCache.remove('example-bucket');
-        const collection = {
-            aggregate: () => ({ toArray: () => Promise.resolve([]) }),
-        };
-        sinon.stub(client, 'getCollection').callsFake(() => collection);
+        client.db = { aggregate: () => ({ toArray: () => Promise.resolve([{ bucket: [], obj: [] }]) }) };
+        sinon.stub(client, 'getCollection').callsFake(() => ({}));
+        const getLatestVersion = sinon
+            .stub(client, 'getLatestVersion')
+            .callsFake((...args) => args[4](errors.NoSuchKey));
         client.getObject('example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, errors.NoSuchKey);
+            assert.strictEqual(getLatestVersion.firstCall.args[2], 'v0');
             return done();
         });
     });
