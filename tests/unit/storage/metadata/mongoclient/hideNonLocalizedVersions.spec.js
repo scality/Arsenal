@@ -171,11 +171,14 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
         it('should exclude the non-localized locations when the flag is set', async () => {
             const match = await lookupMatch(client, { hideNonLocalizedVersions: true });
             assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
+            assert.strictEqual(match.$and, undefined);
         });
 
-        it('should not filter when the flag is not set', async () => {
+        // the master is the latest localized version, so it is kept wherever it
+        // lives, while the versions it could resolve to are still filtered
+        it('should only exempt the master when the flag is not set', async () => {
             const match = await lookupMatch(client, {});
-            assert.strictEqual(match['value.dataStoreName'], undefined);
+            assert.deepStrictEqual(match.$and, [{ $or: [{ $expr: { $eq: ['$_id', '$$m'] } }, nonLocalizedFilter] }]);
         });
 
         it('should not filter when no location is flagged as non-localized', async () => {
@@ -183,6 +186,13 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
                 hideNonLocalizedVersions: true,
             });
             assert.strictEqual(match['value.dataStoreName'], undefined);
+            assert.strictEqual(match.$and, undefined);
+            assert.deepStrictEqual(match.$or, notDeletedFilter.$or);
+        });
+
+        it('should filter the exact version when one is requested', async () => {
+            const match = await lookupMatch(client, { versionId: '1234', hideNonLocalizedVersions: true });
+            assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
         });
     });
 
