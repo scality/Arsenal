@@ -33,19 +33,20 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
     });
 
     describe('getObject', () => {
-        // a cached vFormat is what sends getObject down the findOne path
+        // a cached vFormat is what sends getObject down the find path
         function getObject(params, checkFilter) {
             client.bucketVFormatCache.add('example-bucket', 'v0');
-            const findOne = sinon.spy(filter => {
+            const doc = { _id: 'example-master-key', value: { key: 'example-object' } };
+            const find = sinon.spy(filter => {
                 checkFilter(filter);
-                return Promise.resolve({ value: { key: 'example-object' } });
+                return { sort: () => ({ limit: () => ({ toArray: () => Promise.resolve([doc]) }) }) };
             });
-            sinon.stub(client, 'getCollection').callsFake(() => ({ findOne }));
+            sinon.stub(client, 'getCollection').callsFake(() => ({ find }));
             return new Promise((resolve, reject) =>
                 client.getObject('example-bucket', 'example-object', params, logger, err => {
                     try {
                         assert.ifError(err);
-                        assert.strictEqual(findOne.callCount, 1);
+                        assert.strictEqual(find.callCount, 1);
                         return resolve();
                     } catch (error) {
                         return reject(error);
@@ -88,10 +89,32 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
             });
         });
 
-        it('should not filter when the flag is not set', async () => {
+        // the master is the latest localized version, so it is kept wherever it
+        // lives, while the versions it could resolve to are still filtered
+        it('should only exempt the master when the flag is not set', async () => {
             await getObject({}, filter => {
                 assert.strictEqual(filter['value.dataStoreName'], undefined);
+                assert.deepStrictEqual(filter.$and[1], { $or: [{ _id: 'example-master-key' }, nonLocalizedFilter] });
             });
+        });
+
+        it('should filter the exact version when one is requested', async () => {
+            client.bucketVFormatCache.add('example-bucket', 'v0');
+            const findOne = sinon.spy(filter => {
+                assert.deepStrictEqual(filter['value.dataStoreName'], { $nin: ['dr-source'] });
+                return Promise.resolve({ value: {} });
+            });
+            sinon.stub(client, 'getCollection').callsFake(() => ({ findOne }));
+            await new Promise(resolve =>
+                client.getObject(
+                    'example-bucket',
+                    'example-object',
+                    { versionId: '1234', hideNonLocalizedVersions: true },
+                    logger,
+                    resolve,
+                ),
+            );
+            assert.strictEqual(findOne.callCount, 1);
         });
 
         it('should not filter on a vFormat cache miss when the flag is not set', async () => {
