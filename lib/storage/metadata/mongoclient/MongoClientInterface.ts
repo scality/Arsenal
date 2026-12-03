@@ -662,6 +662,22 @@ class MongoClientInterface {
     }
 
     /**
+     * Gets the bucket key format when it is known without querying the
+     * metastore, keeping track of the cache hit ratio.
+     * @param {String} bucketName bucket name
+     * @return {String|undefined} the bucket key format, if known
+     */
+    getKnownBucketVFormat(bucketName: string): BucketVersioningFormat | undefined {
+        const cachedVFormat = this.bucketVFormatCache.get(bucketName);
+        if (cachedVFormat) {
+            this.cacheHit++;
+            return cachedVFormat;
+        }
+        this.cacheMiss++;
+        return undefined;
+    }
+
+    /**
      * Gets the bucket key format
      * @param {String} bucketName bucket name
      * @param {Object} log logger
@@ -669,13 +685,10 @@ class MongoClientInterface {
      * @return {undefined}
      */
     getBucketVFormat(bucketName: string, log: werelogs.Logger, cb: ArsenalCallback<BucketVersioningFormat>) {
-        // retreiving vFormat from cache
-        const cachedVFormat = this.bucketVFormatCache.get(bucketName);
-        if (cachedVFormat) {
-            this.cacheHit++;
-            return cb(null, cachedVFormat);
+        const knownVFormat = this.getKnownBucketVFormat(bucketName);
+        if (knownVFormat) {
+            return cb(null, knownVFormat);
         }
-        this.cacheMiss++;
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
         m.findOne({
             _id: bucketName,
@@ -712,7 +725,7 @@ class MongoClientInterface {
     getBucketAndObject(
         bucketName: string,
         objName: string,
-        params: ObjectMDOperationParams,
+        params: ObjectMDOperationParams | null,
         log: werelogs.Logger,
         cb: ArsenalCallback<{ bucket: string; obj?: string }>,
     ) {
@@ -1707,13 +1720,30 @@ class MongoClientInterface {
         log: werelogs.Logger,
         cb: ArsenalCallback<ObjectMDData>,
     ) {
+        const vFormat = this.getKnownBucketVFormat(bucketName);
+        if (!vFormat) {
+            // the metastore has to be read anyway: getBucketAndObject() brings
+            // the object along in the same round trip, and warms the cache
+            return this.getBucketAndObject(bucketName, objName, params, log, (err, res?) => {
+                if (err?.is.NoSuchBucket) {
+                    return cb(errorInstances.NoSuchKey);
+                }
+                if (err) {
+                    return cb(err);
+                }
+                if (!res?.obj) {
+                    return cb(errorInstances.NoSuchKey);
+                }
+                return cb(null, JSON.parse(res.obj));
+            });
+        }
+
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
         const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
         let key;
-        async.waterfall(
+        return async.waterfall(
             [
-                next => this.getBucketVFormat(bucketName, log, next),
-                (vFormat, next) => {
+                next => {
                     if (params && params.versionId) {
                         key = formatVersionKey(objName, params.versionId, vFormat);
                     } else {
@@ -1728,7 +1758,7 @@ class MongoClientInterface {
                         },
                         {},
                     )
-                        .then(doc => next(null, vFormat, doc))
+                        .then(doc => next(null, doc))
                         .catch(err => {
                             log.error('findOne: error getting object', {
                                 bucket: bucketName,
@@ -1738,7 +1768,7 @@ class MongoClientInterface {
                             return next(errors.InternalError);
                         });
                 },
-                (vFormat, doc, next) => {
+                (doc, next) => {
                     if (!doc && params && params.versionId) {
                         return next(errorInstances.NoSuchKey);
                     }
