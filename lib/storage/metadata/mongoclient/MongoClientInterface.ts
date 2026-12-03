@@ -90,6 +90,21 @@ function inc(str) {
 }
 
 /**
+ * The users bucket, PENSIEVE and the MPU shadow buckets are always created
+ * with the v0 key format, so their format is known from their name alone.
+ */
+function getBucketVFormatFromName(bucketName: string): BucketVersioningFormat | undefined {
+    if (
+        bucketName === constants.usersBucket ||
+        bucketName === PENSIEVE ||
+        bucketName.startsWith(constants.mpuBucketPrefix)
+    ) {
+        return BUCKET_VERSIONS.v0;
+    }
+    return undefined;
+}
+
+/**
  * Builds the write marking an object as deleted: it rewrites the whole `value`
  * server-side, so that the oplog event carries the object metadata (delete
  * events carry none) without a client-side read.
@@ -532,14 +547,7 @@ class MongoClientInterface {
         ).makeSerializable();
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
 
-        let vFormat = this.defaultBucketKeyFormat;
-        if (
-            bucketName === constants.usersBucket ||
-            bucketName === PENSIEVE ||
-            bucketName.startsWith(constants.mpuBucketPrefix)
-        ) {
-            vFormat = BUCKET_VERSIONS.v0;
-        }
+        const vFormat = getBucketVFormatFromName(bucketName) || this.defaultBucketKeyFormat;
 
         const payload = {
             $setOnInsert: {
@@ -644,30 +652,63 @@ class MongoClientInterface {
      * @return {undefined}
      */
     getBucketAttributes(bucketName: string, log: werelogs.Logger, cb: ArsenalCallback<BucketInfo>) {
+        this._getBucketAttributes(bucketName, undefined, log, (err, doc?) => {
+            if (err) {
+                return cb(err);
+            }
+            // the key format comes along: cache it for the object operations
+            // that usually follow
+            this.bucketVFormatCache.add(bucketName, doc!.vFormat || BUCKET_VERSIONS.v0);
+            return cb(null, bucketInfoFromMetastoreDoc(doc!));
+        });
+        return undefined;
+    }
+
+    /**
+     * Reads the metastore document of a bucket
+     * @param {String} bucketName bucket name
+     * @param {Object} [projection] fields to read, the whole document by default
+     * @param {Object} log logger
+     * @param {Function} cb callback
+     * @return {undefined}
+     */
+    _getBucketAttributes(
+        bucketName: string,
+        projection: Record<string, 1> | undefined,
+        log: werelogs.Logger,
+        cb: ArsenalCallback<BucketMetastoreDocument>,
+    ) {
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.findOne({
-            _id: bucketName,
-        })
-            .then(doc => {
+        m.findOne({ _id: bucketName }, { projection }).then(
+            doc => {
                 if (!doc) {
                     return cb(errors.NoSuchBucket);
                 }
-                return cb(null, bucketInfoFromMetastoreDoc(doc));
-            })
-            .catch(err => {
-                log.error('getBucketAttributes: error getting bucket attributes', { error: err.message });
+                return cb(null, doc);
+            },
+            err => {
+                log.error('getBucketAttributes: error getting bucket attributes', {
+                    bucket: bucketName,
+                    error: err.message,
+                });
                 return cb(errors.InternalError);
-            });
+            },
+        );
         return undefined;
     }
 
     /**
      * Gets the bucket key format when it is known without querying the
-     * metastore, keeping track of the cache hit ratio.
+     * metastore, from the bucket name or from the cache, keeping track of the
+     * cache hit ratio.
      * @param {String} bucketName bucket name
      * @return {String|undefined} the bucket key format, if known
      */
     getKnownBucketVFormat(bucketName: string): BucketVersioningFormat | undefined {
+        const namedVFormat = getBucketVFormatFromName(bucketName);
+        if (namedVFormat) {
+            return namedVFormat;
+        }
         const cachedVFormat = this.bucketVFormatCache.get(bucketName);
         if (cachedVFormat) {
             this.cacheHit++;
@@ -689,23 +730,17 @@ class MongoClientInterface {
         if (knownVFormat) {
             return cb(null, knownVFormat);
         }
-        const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
-        m.findOne({
-            _id: bucketName,
-        })
-            .then(doc => {
-                if (!doc) {
-                    return cb(null, BUCKET_VERSIONS.v0);
-                }
-                const vFormat = doc.vFormat || BUCKET_VERSIONS.v0;
-                this.bucketVFormatCache.add(bucketName, vFormat);
-                return cb(null, vFormat);
-            })
-            .catch(err => {
-                log.error('getBucketVFormat: error getting bucket vFormat', { bucket: bucketName, error: err.message });
-                return cb(errors.InternalError);
-            });
-        return undefined;
+        return this._getBucketAttributes(bucketName, { vFormat: 1 }, log, (err, doc?) => {
+            if (err?.is.NoSuchBucket) {
+                return cb(null, BUCKET_VERSIONS.v0);
+            }
+            if (err) {
+                return cb(err);
+            }
+            const vFormat = doc!.vFormat || BUCKET_VERSIONS.v0;
+            this.bucketVFormatCache.add(bucketName, vFormat);
+            return cb(null, vFormat);
+        });
     }
 
     /**
@@ -3152,7 +3187,9 @@ class MongoClientInterface {
                         // master from versions and searching for VID_SEP
                         // does not work because there cannot be null bytes
                         // in $regex
-                        return this.getBucketAttributes(bucketName, log, (err, bucketInfo?) => {
+                        // not through getBucketAttributes(), which caches the
+                        // key format: walking every bucket would evict those in use
+                        return this._getBucketAttributes(bucketName, undefined, log, (err, doc?) => {
                             if (err?.is?.NoSuchBucket) {
                                 // Skip bucket if not found: can happen if bucket has just been removed
                                 return next();
@@ -3165,7 +3202,7 @@ class MongoClientInterface {
                                 return next(errors.InternalError);
                             }
                             bucketCount++;
-                            bucketInfos!.push(bucketInfo!);
+                            bucketInfos!.push(bucketInfoFromMetastoreDoc(doc!));
                             return next();
                         });
                     },
