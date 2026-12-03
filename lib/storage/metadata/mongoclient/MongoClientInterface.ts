@@ -809,7 +809,7 @@ class MongoClientInterface {
         objName: string,
         params: ObjectMDOperationParams | null,
         log: werelogs.Logger,
-        cb: ArsenalCallback<{ bucket: string; obj?: string }>,
+        cb: ArsenalCallback<{ bucket: string; obj?: ObjectMDData }>,
     ) {
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
         m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
@@ -850,11 +850,11 @@ class MongoClientInterface {
                                 });
                                 return cb(errors.InternalError);
                             }
-                            return cb(null, { bucket, obj: JSON.stringify(value) });
+                            return cb(null, { bucket, obj: value });
                         });
                     }
                     MongoUtils.unserialize(objDoc.value);
-                    return cb(null, { bucket, obj: JSON.stringify(objDoc.value) });
+                    return cb(null, { bucket, obj: objDoc.value });
                 },
                 err => {
                     log.error('getBucketAndObject: error getting bucket and object', {
