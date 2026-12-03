@@ -94,7 +94,7 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
         it('should only exempt the master when the flag is not set', async () => {
             await getObject({}, filter => {
                 assert.strictEqual(filter['value.dataStoreName'], undefined);
-                assert.deepStrictEqual(filter.$and[1], { $or: [{ _id: 'example-master-key' }, nonLocalizedFilter] });
+                assert.deepStrictEqual(filter.$and, [{ $or: [{ _id: 'example-master-key' }, nonLocalizedFilter] }]);
             });
         });
 
