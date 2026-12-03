@@ -144,6 +144,44 @@ describe('MetadataWrapper::raftSessionId propagation', () => {
             });
         });
 
+        it('should parse the object returned as a string', done => {
+            const bucketAndObject = { bucket: '{"name":"b"}', obj: JSON.stringify(testObjectData) };
+            mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
+                process.nextTick(() => callback(null, bucketAndObject, testRaftSessionId));
+            });
+
+            metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, (err, data, raftSessionId) => {
+                assert.ifError(err);
+                assert.deepStrictEqual(data, { bucket: bucketAndObject.bucket, obj: testObjectData });
+                assert.strictEqual(raftSessionId, testRaftSessionId);
+                done();
+            });
+        });
+
+        it('should pass the object returned as an object through', done => {
+            const bucketAndObject = { bucket: '{"name":"b"}', obj: testObjectData };
+            mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
+                process.nextTick(() => callback(null, bucketAndObject));
+            });
+
+            metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, (err, data) => {
+                assert.ifError(err);
+                assert.strictEqual(data.obj, testObjectData);
+                done();
+            });
+        });
+
+        it('should fail with InternalError when the object is not valid JSON', done => {
+            mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
+                process.nextTick(() => callback(null, { bucket: '{}', obj: '{not json' }));
+            });
+
+            metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, err => {
+                assert(err?.is?.InternalError);
+                done();
+            });
+        });
+
         it('should not propagate raftSessionId when error occurs', done => {
             const testError = new Error('Test error');
             mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {

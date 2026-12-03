@@ -2127,7 +2127,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                     client.getBucketAndObject(constants.usersBucket, key, {}, logger, (err, res) => {
                         assert.ifError(err);
                         assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), constants.usersBucket);
-                        assert.strictEqual(JSON.parse(res.obj).key, key);
+                        assert.strictEqual(res.obj.key, key);
                         next();
                     }),
                 next => client.deleteObject(constants.usersBucket, key, {}, logger, err => next(err)),
@@ -2197,9 +2197,8 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                 client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
                     assert.ifError(err);
                     assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
-                    const obj = JSON.parse(res.obj);
-                    assert.strictEqual(obj.key, objName);
-                    assert.strictEqual(obj.versionId, versionId2);
+                    assert.strictEqual(res.obj.key, objName);
+                    assert.strictEqual(res.obj.versionId, versionId2);
                     done();
                 });
             });
@@ -2214,7 +2213,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                         const find = sandbox.spy(Collection.prototype, 'find');
                         client.getBucketAndObject(bucketName, key, {}, logger, (err, res) => {
                             assert.ifError(err);
-                            assert.strictEqual(JSON.parse(res.obj).key, key);
+                            assert.strictEqual(res.obj.key, key);
                             assert.strictEqual(find.callCount, 0);
                             done();
                         });
@@ -2258,7 +2257,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                 client.getBucketAndObject(bucketName, objName, { versionId: versionId1 }, logger, (err, res) => {
                     assert.ifError(err);
                     assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
-                    assert.strictEqual(JSON.parse(res.obj).versionId, versionId1);
+                    assert.strictEqual(res.obj.versionId, versionId1);
                     done();
                 });
             });
@@ -2278,7 +2277,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                     .then(() =>
                         client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
                             assert.ifError(err);
-                            assert.strictEqual(JSON.parse(res.obj).versionId, versionId2);
+                            assert.strictEqual(res.obj.versionId, versionId2);
                             done();
                         }),
                     )

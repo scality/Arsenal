@@ -762,7 +762,7 @@ class MongoClientInterface {
         objName: string,
         params: ObjectMDOperationParams | null,
         log: werelogs.Logger,
-        cb: ArsenalCallback<{ bucket: string; obj?: string }>,
+        cb: ArsenalCallback<{ bucket: string; obj?: ObjectMDData }>,
     ) {
         const [keyV0, keyV1] = params?.versionId
             ? [
@@ -836,11 +836,11 @@ class MongoClientInterface {
                                 });
                                 return cb(errors.InternalError);
                             }
-                            return cb(null, { bucket, obj: JSON.stringify(value) });
+                            return cb(null, { bucket, obj: value });
                         });
                     }
                     MongoUtils.unserialize(objDoc.value);
-                    return cb(null, { bucket, obj: JSON.stringify(objDoc.value) });
+                    return cb(null, { bucket, obj: objDoc.value });
                 },
                 err => {
                     log.error('getBucketAndObject: error getting bucket and object', {
@@ -1769,7 +1769,7 @@ class MongoClientInterface {
                 if (!res?.obj) {
                     return cb(errorInstances.NoSuchKey);
                 }
-                return cb(null, JSON.parse(res.obj));
+                return cb(null, res.obj);
             });
         }
 
