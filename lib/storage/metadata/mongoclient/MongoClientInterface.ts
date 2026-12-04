@@ -1770,7 +1770,7 @@ class MongoClientInterface {
         cb: ArsenalCallback<ObjectMDData>,
     ) {
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
-        const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
+        const hideNonLocalized = params?.hideNonLocalizedVersions && this.nonLocalizedLocations.size > 0;
         const knownVFormat = this.getKnownBucketVFormat(bucketName);
         return async.waterfall(
             [
@@ -1810,15 +1810,18 @@ class MongoClientInterface {
                         const key = params?.versionId
                             ? formatVersionKey(objName, params.versionId, knownVFormat)
                             : formatMasterKey(objName, knownVFormat);
-                        const doc = await c.findOne(
-                            {
-                                _id: key,
-                                // filtering out objects flagged for deletion
-                                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-                                ...nonLocalizedFilter,
-                            },
-                            {},
-                        );
+                        // Query on _id alone so MongoDB can use its EXPRESS_IXSCAN plan:
+                        // the deleted and non-localized filters are applied here instead.
+                        const doc = await c.findOne({ _id: key }, {});
+                        const value = doc?.value;
+                        if (
+                            (value?.deleted !== undefined && value?.deleted !== false) ||
+                            (hideNonLocalized &&
+                                value?.dataStoreName !== undefined &&
+                                this.nonLocalizedLocations.has(value.dataStoreName))
+                        ) {
+                            return { vFormat: knownVFormat, doc: null };
+                        }
                         return { vFormat: knownVFormat, doc };
                     } catch (err) {
                         log.error('getObject: error getting object', {
