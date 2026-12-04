@@ -123,6 +123,29 @@ describe('MongoClientInterface:putObject', () => {
         return done();
     });
 
+    it('Should ignore the put when params.isAbort is set', done => {
+        sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));
+        const putStubs = [
+            'putObjectNoVer',
+            'putObjectVerCase1',
+            'putObjectVerCase2',
+            'putObjectVerCase3',
+            'putObjectVerCase4',
+        ].map(fn => sinon.stub(client, fn).callsFake((...args) => args[6]()));
+        const params = {
+            versioning: true,
+            versionId: null,
+            repairMaster: null,
+            isAbort: true,
+        };
+        client.putObject('example-bucket', 'example-object', {}, params, log, (err, data) => {
+            assert.ifError(err);
+            assert.strictEqual(data, undefined);
+            putStubs.forEach(stub => assert(stub.notCalled));
+            return done();
+        });
+    });
+
     it('Should fail when putObjectNoVer fails', done => {
         // Stubbing functions
         sinon.stub(client, 'getBucketVFormat').callsFake((bucketName, log, cb) => cb(null, 'v0'));

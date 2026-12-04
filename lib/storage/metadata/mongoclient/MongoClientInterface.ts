@@ -140,6 +140,7 @@ export type ObjectMDOperationParams = {
     originOp: string,
     doesNotNeedOpogUpdate?: boolean,
     conditions: any,
+    isAbort?: boolean,
 };
 
 export type InternalListObjectParams = {
@@ -1366,6 +1367,10 @@ class MongoClientInterface {
         return this.getBucketVFormat(bucketName, log, (err, vFormat?) => {
             if (err) {
                 return cb(err);
+            }
+            // Ignore the PUT done by AbortMPU
+            if (params && params.isAbort) {
+                return cb();
             }
             if (vFormat) {
                 _params.vFormat = vFormat;
