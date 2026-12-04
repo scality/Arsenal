@@ -58,7 +58,8 @@ interface KMSOptions {
      */
     noAwsArn?: boolean;
     /**
-     * Time limit of each attempt of a request, connection included. The SDK
+     * Time limit to connect and get the response headers of each attempt,
+     * and of each wait for data once the response has started. The SDK
      * retries a timed out attempt. No limit when not set.
      */
     requestTimeoutMs?: number;
@@ -113,6 +114,8 @@ export default class Client implements KMSInterface {
             requestTimeout: requestTimeoutMs,
             // Without it, a request over the time limit only logs a warning
             throwOnRequestTimeout: true,
+            // requestTimeout stops once the response headers arrive
+            socketTimeout: requestTimeoutMs,
         });
 
         const credentials =
