@@ -166,4 +166,42 @@ describe('BucketClientInterface', () => {
             });
         });
     });
+
+    describe('abortMPU', () => {
+        const replayId = 'test-upload-id';
+
+        beforeEach(() => {
+            mockRESTClient.putObject = sandbox.stub();
+        });
+
+        it('should send an empty object PUT with isAbort and replayId to bucketd', done => {
+            mockRESTClient.putObject.callsFake((bucket, key, value, uids, callback) => {
+                process.nextTick(callback);
+            });
+
+            bucketClient.abortMPU(bucketName, objName, replayId, mockLog, err => {
+                assert.ifError(err);
+                assert(mockRESTClient.putObject.calledOnce);
+                const [bucket, key, value, uids, , params] = mockRESTClient.putObject.firstCall.args;
+                assert.strictEqual(bucket, bucketName);
+                assert.strictEqual(key, objName);
+                assert.strictEqual(value, '{}');
+                assert.strictEqual(uids, 'test-uid');
+                assert.deepStrictEqual(params, { isAbort: true, replayId });
+                done();
+            });
+        });
+
+        it('should propagate an error from bucketd', done => {
+            const testError = new Error('Test error');
+            mockRESTClient.putObject.callsFake((bucket, key, value, uids, callback) => {
+                process.nextTick(() => callback(testError));
+            });
+
+            bucketClient.abortMPU(bucketName, objName, replayId, mockLog, err => {
+                assert.strictEqual(err, testError);
+                done();
+            });
+        });
+    });
 });
