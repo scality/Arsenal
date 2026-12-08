@@ -1075,3 +1075,90 @@ describe('bucketLoggingStatus', () => {
         assert.strictEqual(deserialized.getBucketLoggingStatus(), undefined);
     });
 });
+
+describe('pull replication markers', () => {
+    const sources = { 'dr-1': {}, 'dr-2': {} };
+    const sinks = { 'dr-1': {} };
+
+    function makeBucket(pullReplicationSources, pullReplicationSinks) {
+        return new BucketInfo(
+            bucketName,
+            owner,
+            ownerDisplayName,
+            testDate,
+            BucketInfo.currentModelVersion(),
+            // acl to rateLimitConfiguration
+            ...new Array(24).fill(undefined),
+            pullReplicationSources,
+            pullReplicationSinks,
+        );
+    }
+
+    function assertMarkers(bucket) {
+        assert.deepStrictEqual(bucket.getPullReplicationSources(), sources);
+        assert.deepStrictEqual(bucket.getPullReplicationSinks(), sinks);
+    }
+
+    it('should return the markers given to the constructor', () => {
+        assertMarkers(makeBucket(sources, sinks));
+    });
+
+    it('should keep the markers through serialize and deSerialize', () => {
+        assertMarkers(BucketInfo.deSerialize(makeBucket(sources, sinks).serialize()));
+    });
+
+    it('should keep the markers through makeSerializable and fromJson, as stored in MongoDB', () => {
+        const stored = JSON.parse(JSON.stringify(makeBucket(sources, sinks).makeSerializable()));
+        assert.deepStrictEqual(stored.pullReplicationSources, sources);
+        assert.deepStrictEqual(stored.pullReplicationSinks, sinks);
+        assertMarkers(BucketInfo.fromJson(stored));
+    });
+
+    it('should keep the markers through fromObj', () => {
+        assertMarkers(BucketInfo.fromObj(makeBucket(sources, sinks)));
+    });
+
+    it('should leave the markers out of a bucket without them', () => {
+        const bucket = makeBucket();
+        assert.strictEqual(bucket.getPullReplicationSources(), undefined);
+        assert.strictEqual(bucket.getPullReplicationSinks(), undefined);
+
+        const serialized = JSON.parse(bucket.serialize());
+        assert(!('pullReplicationSources' in serialized));
+        assert(!('pullReplicationSinks' in serialized));
+    });
+
+    it('should set the markers', () => {
+        assertMarkers(makeBucket().setPullReplicationSources(sources).setPullReplicationSinks(sinks));
+    });
+
+    it('should tell whether the bucket is a source or a sink', () => {
+        assert.strictEqual(makeBucket().isPullReplicationSource(), false);
+        assert.strictEqual(makeBucket({}).isPullReplicationSource(), false);
+        assert.strictEqual(makeBucket(sources).isPullReplicationSource(), true);
+        assert.strictEqual(makeBucket(sources).isPullReplicationSink(), false);
+
+        assert.strictEqual(makeBucket().isPullReplicationSink(), false);
+        assert.strictEqual(makeBucket(undefined, {}).isPullReplicationSink(), false);
+        assert.strictEqual(makeBucket(undefined, sinks).isPullReplicationSink(), true);
+        assert.strictEqual(makeBucket(undefined, sinks).isPullReplicationSource(), false);
+    });
+
+    it('should tell whether a given site is a source or a sink of the bucket', () => {
+        assert.strictEqual(makeBucket(sources).isPullReplicationSource('dr-1'), true);
+        assert.strictEqual(makeBucket(sources).isPullReplicationSource('dr-3'), false);
+        assert.strictEqual(makeBucket(sources).isPullReplicationSource('toString'), false);
+        assert.strictEqual(makeBucket().isPullReplicationSource('dr-1'), false);
+
+        assert.strictEqual(makeBucket(undefined, sinks).isPullReplicationSink('dr-1'), true);
+        assert.strictEqual(makeBucket(undefined, sinks).isPullReplicationSink('dr-2'), false);
+        assert.strictEqual(makeBucket(undefined, sinks).isPullReplicationSink('toString'), false);
+        assert.strictEqual(makeBucket().isPullReplicationSink('dr-1'), false);
+    });
+
+    it('should reject markers of the wrong type', () => {
+        assert.throws(() => makeBucket(['dr-1']), /AssertionError/);
+        assert.throws(() => makeBucket(undefined, ['dr-1']), /AssertionError/);
+        assert.throws(() => makeBucket(undefined, 'dr-1'), /AssertionError/);
+    });
+});
