@@ -158,3 +158,61 @@ describe('MetadataWrapper::raftSessionId propagation', () => {
         });
     });
 });
+
+describe('MetadataWrapper::abortMPU', () => {
+    let sandbox;
+    let metadataWrapper;
+    let mockLog;
+
+    const bucketName = 'test-bucket';
+    const objectKey = 'test-object';
+    const replayId = 'test-upload-id';
+
+    beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        mockLog = {
+            debug: sandbox.stub(),
+            trace: sandbox.stub(),
+            error: sandbox.stub(),
+        };
+        metadataWrapper = new MetadataWrapper('mem', {}, null, logger);
+    });
+
+    afterEach(() => {
+        sandbox.restore();
+    });
+
+    it('should be a successful no-op if the client does not implement abortMPU', done => {
+        metadataWrapper.client = {};
+        metadataWrapper.abortMPU(bucketName, objectKey, replayId, mockLog, (...args) => {
+            assert.strictEqual(args.length, 0);
+            done();
+        });
+    });
+
+    it('should call the client abortMPU with bucketName, objectKey and replayId', done => {
+        const abortMPU = sandbox.stub().callsFake((bucket, key, id, log, cb) => process.nextTick(cb));
+        metadataWrapper.client = { abortMPU };
+        metadataWrapper.abortMPU(bucketName, objectKey, replayId, mockLog, err => {
+            assert.ifError(err);
+            assert(abortMPU.calledOnce);
+            const [bucketArg, keyArg, idArg, logArg] = abortMPU.firstCall.args;
+            assert.strictEqual(bucketArg, bucketName);
+            assert.strictEqual(keyArg, objectKey);
+            assert.strictEqual(idArg, replayId);
+            assert.strictEqual(logArg, mockLog);
+            done();
+        });
+    });
+
+    it('should propagate an error from the client abortMPU', done => {
+        const testError = new Error('Test error');
+        metadataWrapper.client = {
+            abortMPU: (bucket, key, id, log, cb) => process.nextTick(() => cb(testError)),
+        };
+        metadataWrapper.abortMPU(bucketName, objectKey, replayId, mockLog, err => {
+            assert.strictEqual(err, testError);
+            done();
+        });
+    });
+});
