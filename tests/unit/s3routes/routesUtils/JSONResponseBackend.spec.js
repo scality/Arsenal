@@ -41,6 +41,54 @@ describe('JSONResponseBackend', () => {
                 'Content-type': 'application/json',
             });
         });
+
+        it('should trace the raw body when no censor is given', () => {
+            const json = '{"message":"Success"}';
+            const traceLog = logger.newRequestLogger();
+            const trace = jest.spyOn(traceLog, 'trace');
+            const addDefaultFields = jest.spyOn(traceLog, 'addDefaultFields');
+
+            JSONResponseBackend.okResponse(json, response, traceLog);
+
+            expect(trace).toHaveBeenCalledWith('sending success json response', { json });
+            expect(addDefaultFields).toHaveBeenCalledWith({ bytesSent: Buffer.byteLength(json) });
+        });
+
+        it('should trace the censored copy when a censor is given', () => {
+            const json = '{"secret":"hunter2"}';
+            const censored = JSON.stringify({ secret: '***' });
+            const censor = jest.fn(() => censored);
+            const traceLog = logger.newRequestLogger();
+            const trace = jest.spyOn(traceLog, 'trace');
+
+            JSONResponseBackend.okResponse(json, response, traceLog, null, censor);
+
+            expect(censor).toHaveBeenCalledTimes(1);
+            expect(censor).toHaveBeenCalledWith(json);
+            expect(trace).toHaveBeenCalledWith('sending success json response', { json: censored });
+            expect(JSON.stringify(trace.mock.calls)).not.toContain('hunter2');
+            expect(response.end).toHaveBeenCalledWith(json, 'utf8', expect.any(Function));
+        });
+
+        it('should not trace the body when the censor throws', () => {
+            const json = '{"secret":"hunter2"}';
+            const censor = jest.fn(() => {
+                throw new Error(`censor failed on ${json}`);
+            });
+            const traceLog = logger.newRequestLogger();
+            const spies = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'].map(level =>
+                jest.spyOn(traceLog, level),
+            );
+            const [trace] = spies;
+
+            JSONResponseBackend.okResponse(json, response, traceLog, null, censor);
+
+            expect(trace).toHaveBeenCalledTimes(1);
+            expect(trace).toHaveBeenCalledWith('sending success json response', { censorFailed: true });
+            expect(JSON.stringify(spies.map(spy => spy.mock.calls))).not.toContain('hunter2');
+            expect(response.writeHead).toHaveBeenCalledWith(200, { 'Content-type': 'application/json' });
+            expect(response.end).toHaveBeenCalledWith(json, 'utf8', expect.any(Function));
+        });
     });
 
     describe('errorResponse', () => {
