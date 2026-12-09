@@ -86,6 +86,61 @@ describe('MetadataWrapper listObject parsing', () => {
         });
     });
 
+    it('should expose dataStoreName in listed entries', done => {
+        const rawEntries = [
+            {
+                key: 'obj1',
+                value: JSON.stringify({
+                    'x-amz-storage-class': 'STANDARD',
+                    'dataStoreName': 'us-east-2',
+                }),
+            },
+        ];
+
+        mockClient.listObject.callsFake((_bucket, _params, _log, cb) => {
+            cb(null, {
+                IsTruncated: false,
+                Contents: rawEntries,
+            });
+        });
+
+        metadataWrapper.listObject(bucketName, {}, logger, (err, data) => {
+            assert.ifError(err);
+            const entry = data.Contents[0].value;
+            assert.strictEqual(entry.StorageClass, 'STANDARD');
+            assert.strictEqual(entry.dataStoreName, 'us-east-2');
+            done();
+        });
+    });
+
+    it('should expose dataStoreName in versions listing', done => {
+        const rawEntries = [
+            {
+                key: 'obj1',
+                value: JSON.stringify({
+                    'versionId': 'v1',
+                    'x-amz-storage-class': 'STANDARD',
+                    'dataStoreName': 'us-east-2',
+                }),
+            },
+        ];
+
+        mockClient.listObject.callsFake((_bucket, _params, _log, cb) => {
+            cb(null, {
+                IsTruncated: false,
+                Versions: rawEntries,
+            });
+        });
+
+        metadataWrapper.listObject(bucketName, { listingType: 'DelimiterVersions' }, logger, (err, data) => {
+            assert.ifError(err);
+            const entry = data.Versions[0].value;
+            assert.strictEqual(entry.StorageClass, 'STANDARD');
+            assert.strictEqual(entry.dataStoreName, 'us-east-2');
+            done();
+        });
+    });
+
     it('should parse restore status: in progress', done => {
         const rawEntries = [
             {
