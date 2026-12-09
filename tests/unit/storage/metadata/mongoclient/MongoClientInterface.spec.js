@@ -2,7 +2,9 @@ const async = require('async');
 const assert = require('assert');
 const werelogs = require('werelogs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
+const { Collection } = require('mongodb');
 const sinon = require('sinon');
+const constants = require('../../../../../lib/constants');
 const errors = require('../../../../../lib/errors').default;
 
 const MongoClientInterface = require('../../../../../lib/storage/metadata/mongoclient/MongoClientInterface');
@@ -1921,6 +1923,292 @@ describe('MongoClientInterface, getObject', () => {
             } catch (assertionError) {
                 done(assertionError);
             }
+        });
+    });
+});
+
+describe('MongoClientInterface, getBucketAndObject', () => {
+    const bucketName = 'test-bucket-getbucketandobject';
+    const objName = 'test-object';
+    const versionParams = { versioning: true, versionId: null, repairMaster: null };
+    let client;
+    let sandbox;
+
+    function makeObjectMD(key) {
+        return new ObjectMD()
+            .setKey(key)
+            .setDataStoreName('us-east-1')
+            .setContentLength(100)
+            .setLastModified(new Date())
+            .getValue();
+    }
+
+    beforeEach(done => {
+        sandbox = sinon.createSandbox();
+        client = createClient();
+        client.setup(done);
+    });
+
+    afterEach(done => {
+        sandbox.restore();
+        client.close(done);
+    });
+
+    it('should map the users bucket to its collection name', () => {
+        assert.strictEqual(client.getCollectionName(constants.usersBucket), '__usersbucket');
+        assert.strictEqual(client.getCollectionName(bucketName), bucketName);
+    });
+
+    it('should return NoSuchBucket when the bucket does not exist', done => {
+        client.getBucketAndObject('non-existent-bucket', objName, {}, logger, (err, res) => {
+            assert(err?.is.NoSuchBucket, 'Expected NoSuchBucket');
+            assert.strictEqual(res, undefined);
+            done();
+        });
+    });
+
+    it('should return an InternalError when the aggregation fails', done => {
+        sandbox.stub(client, 'getCollection').returns({
+            aggregate: () => ({ toArray: () => Promise.reject(new Error('Simulated MongoDB error')) }),
+        });
+
+        client.getBucketAndObject(bucketName, objName, {}, logger, err => {
+            assert(err?.is.InternalError, 'Expected InternalError');
+            done();
+        });
+    });
+
+    it('should return the same bucket metadata as getBucketAttributes', done => {
+        const capabilityValue = {
+            Capacity: 1099511627776000n,
+            Available: 1n,
+            Used: 0n,
+            LastModified: '2021-09-29T14:00:00.000Z',
+        };
+        async.series(
+            [
+                next => createBucket(client, bucketName, true, next),
+                next => {
+                    const bucketMD = BucketInfo.fromObj(baseBucket);
+                    bucketMD._name = bucketName;
+                    bucketMD.setQuota(1099511627776000n);
+                    client.putBucketAttributes(bucketName, bucketMD, logger, next);
+                },
+                next =>
+                    client.putBucketAttributesCapabilities(
+                        bucketName,
+                        'VeeamSOSApi',
+                        'CapacityInfo',
+                        capabilityValue,
+                        logger,
+                        next,
+                    ),
+                next =>
+                    client.getBucketAttributes(bucketName, logger, (err, bucketInfo) => {
+                        assert.ifError(err);
+                        client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
+                            assert.ifError(err);
+                            assert.strictEqual(res.bucket, BucketInfo.fromObj(bucketInfo).serialize());
+                            next();
+                        });
+                    }),
+                next => client.deleteBucket(bucketName, logger, next),
+            ],
+            done,
+        );
+    });
+
+    it('should look up objects in the users bucket collection', done => {
+        const key = 'test-owner-canonical-id..|..test-users-bucket-object';
+        async.series(
+            [
+                next => client.putObject(constants.usersBucket, key, makeObjectMD(key), {}, logger, err => next(err)),
+                next =>
+                    client.getBucketAndObject(constants.usersBucket, key, {}, logger, (err, res) => {
+                        assert.ifError(err);
+                        assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), constants.usersBucket);
+                        assert.strictEqual(JSON.parse(res.obj).key, key);
+                        next();
+                    }),
+                next => client.deleteObject(constants.usersBucket, key, {}, logger, err => next(err)),
+            ],
+            done,
+        );
+    });
+
+    [BucketVersioningKeyFormat.v0, BucketVersioningKeyFormat.v1].forEach(vFormat => {
+        describe(`vFormat: ${vFormat}`, () => {
+            let collection;
+            let versionId1;
+            let versionId2;
+
+            beforeEach(done => {
+                client.defaultBucketKeyFormat = vFormat;
+                async.series(
+                    [
+                        next =>
+                            createBucket(client, bucketName, true, err => {
+                                if (err) {
+                                    return next(err);
+                                }
+                                collection = client.getCollection(bucketName);
+                                return next();
+                            }),
+                        next =>
+                            client.putObject(
+                                bucketName,
+                                objName,
+                                makeObjectMD(objName),
+                                versionParams,
+                                logger,
+                                (err, res) => {
+                                    if (err) {
+                                        return next(err);
+                                    }
+                                    versionId1 = JSON.parse(res).versionId;
+                                    return next();
+                                },
+                            ),
+                        next =>
+                            client.putObject(
+                                bucketName,
+                                objName,
+                                makeObjectMD(objName),
+                                versionParams,
+                                logger,
+                                (err, res) => {
+                                    if (err) {
+                                        return next(err);
+                                    }
+                                    versionId2 = JSON.parse(res).versionId;
+                                    return next();
+                                },
+                            ),
+                    ],
+                    done,
+                );
+            });
+
+            afterEach(done => {
+                client.deleteBucket(bucketName, logger, () => done());
+            });
+
+            it('should return the bucket and the master version of the object', done => {
+                client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
+                    assert.ifError(err);
+                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    const obj = JSON.parse(res.obj);
+                    assert.strictEqual(obj.key, objName);
+                    assert.strictEqual(obj.versionId, versionId2);
+                    done();
+                });
+            });
+
+            // keys starting with a $ would otherwise be read as a field path or a variable,
+            // leaving the master unmatched: the object is then only found by the fallback,
+            // or not at all once there is no version left to fall back on
+            ['$foo', '$$foo', '$vFormat'].forEach(key => {
+                it(`should match the master of an object whose key is ${key}`, done => {
+                    client.putObject(bucketName, key, makeObjectMD(key), versionParams, logger, err => {
+                        assert.ifError(err);
+                        const find = sandbox.spy(Collection.prototype, 'find');
+                        client.getBucketAndObject(bucketName, key, {}, logger, (err, res) => {
+                            assert.ifError(err);
+                            assert.strictEqual(JSON.parse(res.obj).key, key);
+                            assert.strictEqual(find.callCount, 0);
+                            done();
+                        });
+                    });
+                });
+            });
+
+            it('should issue a single query when the object exists', done => {
+                const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+                const findOne = sandbox.spy(Collection.prototype, 'findOne');
+                const find = sandbox.spy(Collection.prototype, 'find');
+
+                client.getBucketAndObject(bucketName, objName, {}, logger, err => {
+                    assert.ifError(err);
+                    assert.strictEqual(aggregate.callCount, 1);
+                    assert.strictEqual(findOne.callCount, 0);
+                    assert.strictEqual(find.callCount, 0);
+                    done();
+                });
+            });
+
+            it('should populate the vFormat cache', done => {
+                client.bucketVFormatCache.remove(bucketName);
+                client.getBucketAndObject(bucketName, objName, {}, logger, err => {
+                    assert.ifError(err);
+                    assert.strictEqual(client.bucketVFormatCache.get(bucketName), vFormat);
+                    done();
+                });
+            });
+
+            it('should return the bucket only when the object does not exist', done => {
+                client.getBucketAndObject(bucketName, 'non-existent-object', {}, logger, (err, res) => {
+                    assert.ifError(err);
+                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(res.obj, undefined);
+                    done();
+                });
+            });
+
+            it('should return the requested version of the object', done => {
+                client.getBucketAndObject(bucketName, objName, { versionId: versionId1 }, logger, (err, res) => {
+                    assert.ifError(err);
+                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(JSON.parse(res.obj).versionId, versionId1);
+                    done();
+                });
+            });
+
+            it('should return the bucket only when the version does not exist', done => {
+                client.getBucketAndObject(bucketName, objName, { versionId: '1234567890' }, logger, (err, res) => {
+                    assert.ifError(err);
+                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(res.obj, undefined);
+                    done();
+                });
+            });
+
+            it('should fall back to the latest version when the master is a PHD', done => {
+                collection
+                    .updateOne({ _id: formatMasterKey(objName, vFormat) }, { $set: { 'value.isPHD': true } })
+                    .then(() =>
+                        client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
+                            assert.ifError(err);
+                            assert.strictEqual(JSON.parse(res.obj).versionId, versionId2);
+                            done();
+                        }),
+                    )
+                    .catch(done);
+            });
+
+            it('should return the bucket only when the object is flagged for deletion', done => {
+                collection
+                    .updateMany({ 'value.key': objName }, { $set: { 'value.deleted': true } })
+                    .then(() =>
+                        client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
+                            assert.ifError(err);
+                            assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                            assert.strictEqual(res.obj, undefined);
+                            done();
+                        }),
+                    )
+                    .catch(done);
+            });
+
+            it('should join on the _id index', async () => {
+                const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
+                await promisify(client.getBucketAndObject).bind(client)(bucketName, objName, {}, logger);
+
+                const explain = await client.db.command({
+                    explain: { aggregate: '__metastore', pipeline: aggregate.firstCall.args[0], cursor: {} },
+                    verbosity: 'executionStats',
+                });
+                assert.deepStrictEqual(JSON.parse(JSON.stringify(explain)).stages.at(-1).indexesUsed, ['_id_']);
+            });
         });
     });
 });

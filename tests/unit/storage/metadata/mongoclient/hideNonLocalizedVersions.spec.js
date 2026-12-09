@@ -116,6 +116,40 @@ describe('MongoClientInterface::hideNonLocalizedVersions', () => {
         });
     });
 
+    describe('getBucketAndObject', () => {
+        function lookupMatch(mongoClient, params) {
+            let pipeline;
+            sinon.stub(mongoClient, 'getCollection').callsFake(() => ({
+                aggregate: stages => {
+                    pipeline = stages;
+                    return { toArray: () => Promise.resolve([]) };
+                },
+            }));
+            return new Promise(resolve =>
+                mongoClient.getBucketAndObject('example-bucket', 'example-object', params, logger, () =>
+                    resolve(pipeline.find(stage => stage.$lookup).$lookup.pipeline[0].$match),
+                ),
+            );
+        }
+
+        it('should exclude the non-localized locations when the flag is set', async () => {
+            const match = await lookupMatch(client, { hideNonLocalizedVersions: true });
+            assert.deepStrictEqual(match['value.dataStoreName'], { $nin: ['dr-source'] });
+        });
+
+        it('should not filter when the flag is not set', async () => {
+            const match = await lookupMatch(client, {});
+            assert.strictEqual(match['value.dataStoreName'], undefined);
+        });
+
+        it('should not filter when no location is flagged as non-localized', async () => {
+            const match = await lookupMatch(new MongoClientInterface({ locations: { 'us-east-1': {} } }), {
+                hideNonLocalizedVersions: true,
+            });
+            assert.strictEqual(match['value.dataStoreName'], undefined);
+        });
+    });
+
     describe('getLatestVersion', () => {
         function latestVersionQuery(mongoClient) {
             let query;
