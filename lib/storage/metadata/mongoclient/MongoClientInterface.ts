@@ -2009,6 +2009,7 @@ class MongoClientInterface {
      * @param {String} objName object name
      * @param {Object} mst master version metadata
      * @param {String} vFormat key format version
+     * @param {String} token value marking the master as deleted
      * @param {String} originOp origin operation
      * @param {Object} [traceContext] trace context of the request
      * @param {Object} log logger
@@ -2021,6 +2022,7 @@ class MongoClientInterface {
         objName: string,
         mst: { versionId: string },
         vFormat: string,
+        token: string,
         originOp: string,
         traceContext: ObjectMDData['traceContext'],
         log: werelogs.Logger,
@@ -2047,7 +2049,7 @@ class MongoClientInterface {
                     'value.isPHD': true,
                     'value.versionId': mst.versionId,
                 };
-                this.internalDeleteObject(c, bucketName, masterKey, filter, null, originOp, traceContext, log, err => {
+                this.internalDeleteObject(c, bucketName, masterKey, filter, token, originOp, traceContext, log, err => {
                     if (err) {
                         // the PHD master might get updated when a PUT is performed
                         // before the repair is done, we don't want to return an error
@@ -2107,6 +2109,9 @@ class MongoClientInterface {
         const masterKey = formatMasterKey(objName, params.vFormat);
         const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
         const _vid = generateVersionId(this.instanceId, this.replicationGroupId);
+        // shared by the version and placeholder deletes, whose events are
+        // matched against each other downstream
+        const token = uuidv4();
         async.series(
             [
                 next =>
@@ -2140,7 +2145,7 @@ class MongoClientInterface {
                         bucketName,
                         versionKey,
                         {},
-                        params,
+                        token,
                         originOp,
                         traceContext,
                         log,
@@ -2170,6 +2175,7 @@ class MongoClientInterface {
                     objName,
                     { versionId: _vid },
                     params.vFormat,
+                    token,
                     originOp,
                     traceContext,
                     log,
@@ -2205,7 +2211,7 @@ class MongoClientInterface {
         traceContext?: ObjectMDData['traceContext'],
     ) {
         const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
-        this.internalDeleteObject(c, bucketName, versionKey, {}, params, originOp, traceContext, log, err => {
+        this.internalDeleteObject(c, bucketName, versionKey, {}, undefined, originOp, traceContext, log, err => {
             if (err) {
                 if (err.is.NoSuchKey) {
                     log.error('deleteObjectVerNotMaster: unable to find target object to delete', {
@@ -2341,7 +2347,7 @@ class MongoClientInterface {
         traceContext?: ObjectMDData['traceContext'],
     ) {
         const masterKey = formatMasterKey(objName, params.vFormat);
-        this.internalDeleteObject(c, bucketName, masterKey, {}, params, originOp, traceContext, log, err => {
+        this.internalDeleteObject(c, bucketName, masterKey, {}, undefined, originOp, traceContext, log, err => {
             if (err) {
                 if (err.is.NoSuchKey) {
                     return cb(null);
@@ -2370,7 +2376,9 @@ class MongoClientInterface {
      * @param {string} bucketName bucket name
      * @param {string} key Key of the object to delete
      * @param {object} filter additional query filters
-     * @param {object} params request params
+     * @param {string} [token] value marking the object as deleted, unique to the
+     * request: a request deleting several keys of one object passes the same
+     * token, as consumers pair those events by comparing their values
      * @param {String} [originOp=s3:ObjectRemoved:Delete] origin operation
      * @param {Object} [traceContext] trace context of the request
      * @param {Logger} log logger instance
@@ -2382,13 +2390,12 @@ class MongoClientInterface {
         bucketName: string,
         key: string,
         filter: UpdateFilter<ObjectMetastoreDocument>,
-        params: ObjectMDOperationParams | null,
+        token: string = uuidv4(),
         originOp = 's3:ObjectRemoved:Delete',
         traceContext: ObjectMDData['traceContext'],
         log: werelogs.Logger,
         cb: ArsenalCallback<unknown>,
     ) {
-        const token = uuidv4();
         return this.client
             .bulkWrite<ObjectNamespaces>(
                 [
@@ -3204,7 +3211,7 @@ class MongoClientInterface {
                 bucketName,
                 masterKey,
                 filter,
-                null,
+                undefined,
                 undefined,
                 traceContext,
                 log,

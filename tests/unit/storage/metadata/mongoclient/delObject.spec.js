@@ -233,7 +233,7 @@ describe('MongoClientInterface:delObject', () => {
             updateOne: () => Promise.resolve(),
         };
         sinon.stub(client, 'internalDeleteObject').callsArg(8);
-        sinon.stub(client, 'deleteOrRepairPHD').callsFake((...args) => args[8](errors.InternalError));
+        sinon.stub(client, 'deleteOrRepairPHD').callsFake((...args) => args[9](errors.InternalError));
         client.deleteObjectVerMaster(collection, 'example-bucket', 'example-object', {}, logger, err => {
             assert(err.is.InternalError);
             return done();
@@ -245,7 +245,7 @@ describe('MongoClientInterface:delObject', () => {
             updateOne: () => Promise.resolve(),
         };
         sinon.stub(client, 'internalDeleteObject').callsArg(8);
-        sinon.stub(client, 'deleteOrRepairPHD').callsArg(8);
+        sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
         client.deleteObjectVerMaster(collection, 'example-bucket', 'example-object', {}, logger, err => {
             assert.deepStrictEqual(err, undefined);
             return done();
@@ -263,6 +263,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-object',
             {},
             'v0',
+            'token',
             's3:ObjectRemoved:Delete',
             undefined,
             logger,
@@ -302,7 +303,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-bucket',
             'example-object',
             null,
-            null,
+            'token',
             undefined,
             undefined,
             logger,
@@ -321,7 +322,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-bucket',
             'example-object',
             {},
-            null,
+            'token',
             originOp,
             undefined,
             logger,
@@ -332,7 +333,7 @@ describe('MongoClientInterface:delObject', () => {
         );
     });
 
-    it('internalDeleteObject:: should go through the normal flow if params is null', done => {
+    it('internalDeleteObject:: should mark and delete the object with the given token', done => {
         const bulkWrite = stubBulkWrite(client, deleteResult());
         const collection = collectionStub();
         client.internalDeleteObject(
@@ -340,7 +341,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-bucket',
             'example-object',
             null,
-            null,
+            'token',
             undefined,
             undefined,
             logger,
@@ -358,9 +359,8 @@ describe('MongoClientInterface:delObject', () => {
                     ],
                 );
                 // the delete only matches the object marked by this call
-                const token = markedFields(ops).deleted;
-                assert.ok(token);
-                assert.strictEqual(ops[1].filter['value.deleted'], token);
+                assert.strictEqual(markedFields(ops).deleted, 'token');
+                assert.strictEqual(ops[1].filter['value.deleted'], 'token');
                 return done();
             },
         );
@@ -377,7 +377,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-bucket',
             'example-object',
             filter,
-            null,
+            'token',
             undefined,
             undefined,
             logger,
@@ -399,7 +399,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-bucket',
             'example-object',
             null,
-            null,
+            'token',
             undefined,
             undefined,
             logger,
@@ -418,7 +418,7 @@ describe('MongoClientInterface:delObject', () => {
             'example-bucket',
             'example-object',
             null,
-            null,
+            'token',
             undefined,
             undefined,
             logger,
@@ -455,16 +455,26 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
 
     it('sets the given traceContext on the marked value', done => {
         const traceContext = { traceparent: otel.TRACEPARENT };
-        client.internalDeleteObject(collection, 'bucket', 'example', {}, null, undefined, traceContext, logger, err => {
-            assert.ifError(err);
-            assert.ok(bulkWriteArg, 'bulkWrite was called');
-            assert.deepStrictEqual(markedFields(bulkWriteArg).traceContext, traceContext);
-            done();
-        });
+        client.internalDeleteObject(
+            collection,
+            'bucket',
+            'example',
+            {},
+            'token',
+            undefined,
+            traceContext,
+            logger,
+            err => {
+                assert.ifError(err);
+                assert.ok(bulkWriteArg, 'bulkWrite was called');
+                assert.deepStrictEqual(markedFields(bulkWriteArg).traceContext, traceContext);
+                done();
+            },
+        );
     });
 
     it("clears the loaded objVal's stale traceContext when none is given", done => {
-        client.internalDeleteObject(collection, 'bucket', 'example', {}, null, undefined, undefined, logger, err => {
+        client.internalDeleteObject(collection, 'bucket', 'example', {}, 'token', undefined, undefined, logger, err => {
             assert.ifError(err);
             assert.strictEqual(markedFields(bulkWriteArg).traceContext, undefined);
             // a context stored by a prior write must not be carried forward
@@ -475,7 +485,7 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
 
     it('returns NoSuchKey when target object is not found', done => {
         stubBulkWrite(client, deleteResult({ matchedCount: 0, modifiedCount: 0, deletedCount: 0 }));
-        client.internalDeleteObject(collection, 'bucket', 'missing', {}, null, undefined, undefined, logger, err => {
+        client.internalDeleteObject(collection, 'bucket', 'missing', {}, 'token', undefined, undefined, logger, err => {
             assert.ok(err);
             assert(err.is.NoSuchKey);
             done();
@@ -505,6 +515,31 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
                 done();
             },
             's3:LifecycleExpiration:Delete',
+        );
+    });
+
+    it('deleteObjectVerMaster:: marks the version and the placeholder with the same token', done => {
+        const written = [];
+        collection.updateOne = sinon.stub().resolves();
+        stubBulkWrite(client, ops => {
+            written.push(markedFields(ops));
+            return Promise.resolve(deleteResult());
+        });
+        sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.NoSuchKey));
+        client.deleteObjectVerMaster(
+            collection,
+            'bucket',
+            'example',
+            { versionId: '1234', vFormat: 'v0' },
+            logger,
+            err => {
+                assert.ifError(err);
+                assert.strictEqual(written.length, 2);
+                // consumers pair the two delete events by comparing their values
+                assert.ok(written[0].deleted);
+                assert.strictEqual(written[1].deleted, written[0].deleted);
+                done();
+            },
         );
     });
 

@@ -240,7 +240,7 @@ describe('MongoClientInterface::oplog of deletes', () => {
 
         // internalDeleteObject is called directly: deleteObjectMD reports a lost
         // race as a success to its caller
-        const del = () =>
+        const del = token =>
             call(
                 metadata.client,
                 'internalDeleteObject',
@@ -248,12 +248,12 @@ describe('MongoClientInterface::oplog of deletes', () => {
                 BUCKET_NAME,
                 key,
                 {},
-                null,
+                token,
                 undefined,
                 undefined,
                 logger,
             );
-        const results = await Promise.allSettled([del(), del()]);
+        const results = await Promise.allSettled([del('token-a'), del('token-b')]);
 
         const fulfilled = results.filter(r => r.status === 'fulfilled');
         const rejected = results.filter(r => r.status === 'rejected');
@@ -261,6 +261,32 @@ describe('MongoClientInterface::oplog of deletes', () => {
         assert.strictEqual(rejected.length, 1);
         assert.ok(rejected[0].reason.is.NoSuchKey, `unexpected error ${rejected[0].reason.message}`);
         assert.strictEqual(await collection.countDocuments({ _id: key }), 0);
+    });
+
+    it('should mark the version and its placeholder master with the same token', async () => {
+        const key = 'current-version-object-key';
+        const res = await call(
+            metadata,
+            'putObjectMD',
+            BUCKET_NAME,
+            key,
+            objectValue(key),
+            { versioning: true },
+            logger,
+        );
+        const { versionId } = JSON.parse(res);
+
+        // the master turned into a placeholder, then the version and the
+        // placeholder each marked and deleted
+        const { events } = await watchWrite(
+            () => call(metadata, 'deleteObjectMD', BUCKET_NAME, key, { versionId }, logger),
+            5,
+        );
+
+        // consumers pair the two events by comparing their values
+        const marks = events.map(loggedValue).filter(value => typeof value?.deleted === 'string');
+        assert.strictEqual(marks.length, 2);
+        assert.strictEqual(marks[0].deleted, marks[1].deleted);
     });
 
     it('should log the marked object then the new value on an oplog-updating put', async () => {
