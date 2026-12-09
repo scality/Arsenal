@@ -2437,17 +2437,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
             modifiedCount: 1,
         });
 
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
+        client.internalDeleteObject(collection, bucketName, key, {}, 'token', undefined, undefined, logger, err => {
             try {
                 assert(err, 'Expected an error to be returned');
                 assert(err.is.DeleteConflict, 'Expected DeleteConflict error');
@@ -2468,17 +2458,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
             modifiedCount: 0,
         });
 
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
+        client.internalDeleteObject(collection, bucketName, key, {}, 'token', undefined, undefined, logger, err => {
             try {
                 assert(err, 'Expected an error to be returned');
                 assert(err.is.NoSuchKey, 'Expected NoSuchKey error');
@@ -2494,17 +2474,7 @@ describe('MongoClientInterface, internalDeleteObject', () => {
 
         sandbox.stub(client.client, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
 
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
-        client.internalDeleteObject(collection, bucketName, key, {}, params, undefined, undefined, logger, err => {
+        client.internalDeleteObject(collection, bucketName, key, {}, 'token', undefined, undefined, logger, err => {
             try {
                 assert(err, 'Expected an error to be returned');
                 assert(err.is.InternalError, 'Expected InternalError');
@@ -2525,22 +2495,12 @@ describe('MongoClientInterface, internalDeleteObject', () => {
             modifiedCount: 1,
         });
 
-        const params = {
-            vFormat: BucketVersioningKeyFormat.v1,
-            versionId: '',
-            repairMaster: false,
-            versioning: true,
-            needOplogUpdate: true,
-            originOp: 'test',
-            conditions: {},
-        };
-
         client.internalDeleteObject(
             collection,
             bucketName,
             key,
             {},
-            params,
+            'token',
             undefined,
             undefined,
             logger,

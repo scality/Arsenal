@@ -493,9 +493,6 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                             );
                             // the master delete runs under another active span, so it
                             // only carries the request's context by being handed it
-                            assert.notStrictEqual(master.deleted, version.deleted);
-                            delete master.deleted;
-                            delete version.deleted;
                             assert.deepStrictEqual(master, version);
                             return next();
                         },
