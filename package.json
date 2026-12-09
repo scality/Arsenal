@@ -1,6 +1,6 @@
 {
     "name": "@scality/arsenal",
-    "version": "8.6.8",
+    "version": "8.6.9",
     "engines": {
         "node": ">=22"
     },
