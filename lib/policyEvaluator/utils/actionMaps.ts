@@ -1,4 +1,5 @@
-const sharedActionMap = {
+// Methods authorized against the bucket ARN (arn:aws:s3:::bucket)
+const bucketActionMap = {
     bucketDelete: 's3:DeleteBucket',
     // the "s3:PutEncryptionConfiguration" action also governs DELETE
     bucketDeleteEncryption: 's3:PutEncryptionConfiguration',
@@ -32,10 +33,14 @@ const sharedActionMap = {
     bucketPutWebsite: 's3:PutBucketWebsite',
     bucketPutTagging: 's3:PutBucketTagging',
     bucketPutLogging: 's3:PutBucketLogging',
-    bypassGovernanceRetention: 's3:BypassGovernanceRetention',
     listMultipartUploads: 's3:ListBucketMultipartUploads',
-    listParts: 's3:ListMultipartUploadParts',
     metadataSearch: 's3:MetadataSearch',
+};
+
+// Methods authorized against an object ARN (arn:aws:s3:::bucket/key)
+const objectActionMap = {
+    bypassGovernanceRetention: 's3:BypassGovernanceRetention',
+    listParts: 's3:ListMultipartUploadParts',
     multipartDelete: 's3:AbortMultipartUpload',
     objectDelete: 's3:DeleteObject',
     objectDeleteTagging: 's3:DeleteObjectTagging',
@@ -76,8 +81,8 @@ const actionMapBucketRateLimit = {
     bucketDeleteRateLimit: 'scality:DeleteBucketRateLimit',
 };
 
-// action map used for request context
-const actionMapRQ = {
+const actionMapBucketLevel = {
+    ...bucketActionMap,
     bucketPut: 's3:CreateBucket',
     // for bucketDeleteCors need s3:PutBucketCORS permission
     // see http://docs.aws.amazon.com/AmazonS3/latest/API/
@@ -85,6 +90,14 @@ const actionMapRQ = {
     bucketDeleteCors: 's3:PutBucketCORS',
     bucketDeleteReplication: 's3:PutReplicationConfiguration',
     bucketDeleteLifecycle: 's3:PutLifecycleConfiguration',
+    listObjectVersions: 's3:ListBucketVersions',
+    ...actionMapBucketQuotas,
+    ...actionMapBucketRateLimit,
+    ...actionMapBucketGet,
+};
+
+const actionMapObjectLevel = {
+    ...objectActionMap,
     completeMultipartUpload: 's3:PutObject',
     initiateMultipartUpload: 's3:PutObject',
     objectDeleteVersion: 's3:DeleteObjectVersion',
@@ -96,18 +109,19 @@ const actionMapRQ = {
     objectPutACLVersion: 's3:PutObjectVersionAcl',
     objectPutPart: 's3:PutObject',
     objectPutTaggingVersion: 's3:PutObjectVersionTagging',
-    serviceGet: 's3:ListAllMyBuckets',
     objectReplicate: 's3:ReplicateObject',
     objectGetRetentionVersion: 's3:GetObjectRetention',
     objectPutRetentionVersion: 's3:PutObjectRetention',
     objectGetLegalHoldVersion: 's3:GetObjectLegalHold',
     objectPutLegalHoldVersion: 's3:PutObjectLegalHold',
-    listObjectVersions: 's3:ListBucketVersions',
-    ...sharedActionMap,
-    ...actionMapBucketQuotas,
-    ...actionMapBucketRateLimit,
-    ...actionMapBucketGet,
     ...actionMapObjectGetAttributes,
+};
+
+// action map used for request context
+const actionMapRQ = {
+    serviceGet: 's3:ListAllMyBuckets',
+    ...actionMapBucketLevel,
+    ...actionMapObjectLevel,
 };
 
 // action map used for bucket policies
@@ -115,7 +129,6 @@ const actionMapBP = actionMapRQ;
 
 // action map for all relevant s3 actions
 const actionMapS3 = {
-    ...sharedActionMap,
     ...actionMapRQ,
     ...actionMapBP,
 };
@@ -284,6 +297,8 @@ const actionMapBucketNotif = {
 export {
     actionMapRQ,
     actionMapBP,
+    actionMapBucketLevel,
+    actionMapObjectLevel,
     actionMapS3,
     actionMonitoringMapS3,
     actionMapIAM,
