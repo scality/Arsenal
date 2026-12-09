@@ -1,7 +1,7 @@
 const async = require('async');
 const assert = require('assert');
 const sinon = require('sinon');
-const { Collection } = require('mongodb');
+const { MongoClient } = require('mongodb');
 const { context, propagation, trace } = require('@opentelemetry/api');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
 const { W3CTraceContextPropagator } = require('@opentelemetry/core');
@@ -443,7 +443,7 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                                 next,
                             ),
                         next => {
-                            const bulkWrite = sinon.spy(Collection.prototype, 'bulkWrite');
+                            const bulkWrite = sinon.spy(MongoClient.prototype, 'bulkWrite');
                             // the placeholder master delete runs after getLatestVersion, under
                             // another active span: it must still carry the request's
                             const otherSpan = trace.getTracer('test').startSpan('other');
@@ -462,10 +462,15 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                                     { versionId },
                                     logger,
                                     err => {
-                                        // as serialized in the oplog
+                                        // the server merges these into the stored value
                                         bulkWrite.args.forEach(([ops]) =>
                                             deleted.push(
-                                                JSON.parse(JSON.stringify(ops[0].updateOne.update.$set.value)),
+                                                JSON.parse(
+                                                    JSON.stringify(
+                                                        ops[0].update.find(stage => stage.$set).$set.value
+                                                            .$mergeObjects[2],
+                                                    ),
+                                                ),
                                             ),
                                         );
                                         bulkWrite.restore();
@@ -486,11 +491,11 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                                 version.traceContext.traceparent.split('-')[2],
                                 span.spanContext().spanId,
                             );
-                            assert.strictEqual(master.isPHD, true);
-                            assert.notStrictEqual(master.versionId, version.versionId);
-                            delete master.isPHD;
-                            delete master.versionId;
-                            delete version.versionId;
+                            // the master delete runs under another active span, so it
+                            // only carries the request's context by being handed it
+                            assert.notStrictEqual(master.deleted, version.deleted);
+                            delete master.deleted;
+                            delete version.deleted;
                             assert.deepStrictEqual(master, version);
                             return next();
                         },
@@ -644,57 +649,6 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                     ],
                     done,
                 );
-            });
-
-            it('should delete the object directly if params.doesNotNeedOpogUpdate is true', done => {
-                const objName = 'object-to-delete';
-                const objVal = {
-                    key: 'object-to-delete',
-                    versionId: 'null',
-                };
-                const versionParams = {
-                    versioning: false,
-                    versionId: null,
-                    repairMaster: null,
-                };
-                async.series(
-                    [
-                        next => {
-                            metadata.putObjectMD(BUCKET_NAME, objName, objVal, versionParams, logger, next);
-                        },
-                        next => {
-                            metadata.deleteObjectMD(
-                                BUCKET_NAME,
-                                objName,
-                                { doesNotNeedOpogUpdate: true },
-                                logger,
-                                next,
-                            );
-                        },
-                        next => {
-                            metadata.getObjectMD(BUCKET_NAME, objName, null, logger, err => {
-                                assert.deepStrictEqual(err, errors.NoSuchKey);
-                                return next();
-                            });
-                        },
-                        next => {
-                            getObjectCount((err, count) => {
-                                assert.deepStrictEqual(err, null);
-                                assert.strictEqual(count, 0);
-                                return next();
-                            });
-                        },
-                    ],
-                    done,
-                );
-            });
-
-            it('should throw an error if params.doesNotNeedOpogUpdate is true and object does not exist', done => {
-                const objName = 'non-existent-object';
-                metadata.deleteObjectMD(BUCKET_NAME, objName, { doesNotNeedOpogUpdate: true }, logger, err => {
-                    assert.deepStrictEqual(err, errors.InternalError);
-                    return done();
-                });
             });
         });
     });

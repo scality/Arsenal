@@ -17,8 +17,8 @@ import * as werelogs from 'werelogs';
 import { ErrorLike, reshapeExceptionError } from '../../../errorUtils';
 import errors, { ArsenalError, errorInstances } from '../../../errors';
 import BucketInfo, { BucketMetadata, Capabilities } from '../../../models/BucketInfo';
-import ObjectMD, { ObjectMDData } from '../../../models/ObjectMD';
-import { getActiveTraceContext, setTraceContext, stampActiveTraceContext } from '../captureTraceContext';
+import { ObjectMDData } from '../../../models/ObjectMD';
+import { getActiveTraceContext, stampActiveTraceContext } from '../captureTraceContext';
 import * as jsutil from '../../../jsutil';
 import { ArsenalCallback, NestedOmit } from '../../../types';
 
@@ -32,6 +32,7 @@ import {
     Filter,
     Collection,
     AnyBulkWriteOperation,
+    ClientBulkWriteModel,
     UpdateFilter,
     MongoServerError,
     MongoBulkWriteError,
@@ -88,6 +89,65 @@ function inc(str) {
     return str ? str.slice(0, str.length - 1) + String.fromCharCode(str.charCodeAt(str.length - 1) + 1) : str;
 }
 
+/**
+ * Builds the write marking an object as deleted: it rewrites the whole `value`
+ * server-side, so that the oplog event carries the object metadata (delete
+ * events carry none) without a client-side read.
+ *
+ * Only an object not already marked matches, so of several concurrent requests
+ * exactly one wins; `token` identifies it, and only the operation carrying that
+ * token may then delete or replace the object.
+ *
+ * @param namespace collection the object lives in, as `<database>.<collection>`
+ * @param key object key
+ * @param filter additional query filters
+ * @param token unique marker of this request
+ * @param originOp origin operation to report to oplog consumers
+ * @param traceContext trace context of the request
+ * @return bulkWrite operation
+ */
+function markObjectDeletedOperation(
+    namespace: string,
+    key: string,
+    filter: UpdateFilter<ObjectMetastoreDocument>,
+    token: string,
+    originOp: string,
+    traceContext: ObjectMDData['traceContext'],
+): ClientBulkWriteModel<ObjectNamespaces> {
+    return {
+        name: 'updateOne',
+        namespace,
+        filter: {
+            '_id': key,
+            'value.deleted': { $in: [null, false] },
+            ...filter,
+        },
+        update: [
+            {
+                // locations are the bulk of a multipart object and no consumer of the
+                // event reads them; a stored trace context belongs to an earlier request
+                $unset: ['value.location', 'value.traceContext'],
+            },
+            {
+                $set: {
+                    value: {
+                        $mergeObjects: [
+                            // `deleted` set first so that mongo does not reduce the write
+                            // to a diff, which would drop the unmodified fields — i.e. the
+                            // whole metadata — from the oplog entry
+                            { deleted: token },
+                            '$value',
+                            // repeated, as the stored value may carry `deleted: false`
+                            { deleted: token, originOp, ...(traceContext ? { traceContext } : {}) },
+                        ],
+                    },
+                },
+            },
+        ],
+        upsert: false,
+    };
+}
+
 export type MongoDBClientInterfaceParameters = {
     replicaSetHosts: string;
     writeConcern: string;
@@ -130,6 +190,8 @@ export interface ObjectMetastoreDocument extends Document {
     value: ObjectMDData;
 }
 
+export type ObjectNamespaces = Record<string, ObjectMetastoreDocument>;
+
 export type ObjectMDOperationParams = {
     vFormat: string;
     versionId: string;
@@ -137,7 +199,6 @@ export type ObjectMDOperationParams = {
     versioning: boolean;
     needOplogUpdate: boolean;
     originOp: string;
-    doesNotNeedOpogUpdate?: boolean;
     conditions: any;
     hideNonLocalizedVersions?: boolean;
 };
@@ -256,7 +317,9 @@ export type ObjectMDStats = {
 class MongoClientInterface {
     private mongoUrl: string;
     private logger: werelogs.Logger;
-    private client: MongoClient | null;
+    // only set once setup() connected; every caller goes through the API, which
+    // cannot be reached before that
+    private client!: MongoClient;
     private db: Db | null;
     private path: string;
     private instanceId: string;
@@ -301,7 +364,6 @@ class MongoClientInterface {
             this.mongoUrl += `&replicaSet=${replicaSet}`;
         }
 
-        this.client = null;
         this.db = null;
         this.adminDb = null;
         this.logger = logger;
@@ -1407,8 +1469,12 @@ class MongoClientInterface {
 
     /**
      * Updates an object in a MongoDB collection without changing its version.
-     * If the object doesn't exist, it will be created (upsert is true for the second update operation).
      * The operation is logged in the oplog.
+     *
+     * The current object is marked as deleted and the new value written over it,
+     * in a single bulkWrite. The object must exist: callers reach this path after
+     * reading it, and creating it here would revive one deleted in the meantime,
+     * pointing at data that deletion already freed.
      *
      * @param {Object} collection - The MongoDB collection to update the object in.
      * @param {string} bucketName - The name of the bucket the object belongs to.
@@ -1432,96 +1498,50 @@ class MongoClientInterface {
         cb: ArsenalCallback<void>,
     ) {
         const key = formatMasterKey(objName, params.vFormat);
-        const putFilter = { _id: key };
-        // filter used when finding and updating object
-        const findFilter = {
-            ...putFilter,
-            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-        };
-        const updateDeleteFilter = {
-            ...putFilter,
-            'value.deleted': true,
-        };
-        return async.waterfall(
-            [
-                // Adding delete flag when getting the object
-                // to avoid having race conditions.
-                next =>
-                    collection
-                        .findOneAndUpdate(
-                            findFilter,
-                            {
-                                $set: updateDeleteFilter,
-                            },
-                            {
-                                upsert: false,
-                            },
-                        )
-                        .then(doc => {
-                            if (!doc?.value) {
-                                log.error('internalPutObject: unable to find target object to update', {
-                                    bucket: bucketName,
-                                    object: key,
-                                });
-                                return next(errors.NoSuchKey);
-                            }
-                            const obj = doc.value;
-                            const objMetadata = new ObjectMD(obj);
-                            objMetadata.setOriginOp(params.originOp);
-                            objMetadata.setDeleted(true);
-                            stampActiveTraceContext(objMetadata);
-                            return next(null, objMetadata.getValue());
-                        })
-                        .catch(err => {
-                            log.error('internalPutObject: error getting object', {
-                                bucket: bucketName,
-                                object: key,
-                                error: err.message,
-                            });
-                            return next(errors.InternalError);
-                        }),
-                // We update the full object to get the whole object metadata
-                // in the oplog update event
-                (objMetadata, next) =>
-                    collection
-                        .bulkWrite(
-                            [
-                                {
-                                    updateOne: {
-                                        filter: updateDeleteFilter,
-                                        update: {
-                                            $set: { _id: key, value: objMetadata },
-                                        },
-                                        upsert: false,
-                                    },
-                                },
-                                {
-                                    updateOne: {
-                                        filter: putFilter,
-                                        update: {
-                                            $set: { _id: key, value },
-                                        },
-                                        upsert: true,
-                                    },
-                                },
-                            ],
-                            { ordered: true },
-                        )
-                        .then(() => next(null))
-                        .catch(next),
-            ],
-            err => {
-                if (err) {
-                    log.error('internalPutObject: error updating object', {
+        const token = uuidv4();
+        return this.client
+            .bulkWrite<ObjectNamespaces>(
+                [
+                    markObjectDeletedOperation(
+                        collection.namespace,
+                        key,
+                        {},
+                        token,
+                        params.originOp,
+                        getActiveTraceContext(),
+                    ),
+                    {
+                        name: 'updateOne',
+                        namespace: collection.namespace,
+                        // only the object this call marked
+                        filter: { '_id': key, 'value.deleted': token },
+                        update: {
+                            $set: { _id: key, value },
+                        },
+                        upsert: false,
+                    },
+                ],
+                { ordered: true },
+            )
+            .then(result => {
+                // both operations are updates, so they match two documents in total
+                if (result.matchedCount < 2) {
+                    log.error('putObjectNoVerWithOplogUpdate: unable to find target object to update', {
                         bucket: bucketName,
                         object: key,
-                        error: err.message,
                     });
                     return cb(errors.InternalError);
                 }
                 return cb(null);
-            },
-        );
+            })
+            .catch(err => {
+                log.error('putObjectNoVerWithOplogUpdate: error updating object', {
+                    bucket: bucketName,
+                    object: key,
+                    error: err.message,
+                });
+                return cb(errors.InternalError);
+            });
     }
     /**
      * Returns the putObjectVerCase function to use
@@ -1989,6 +2009,7 @@ class MongoClientInterface {
      * @param {String} objName object name
      * @param {Object} mst master version metadata
      * @param {String} vFormat key format version
+     * @param {String} token value marking the master as deleted
      * @param {String} originOp origin operation
      * @param {Object} [traceContext] trace context of the request
      * @param {Object} log logger
@@ -2001,6 +2022,7 @@ class MongoClientInterface {
         objName: string,
         mst: { versionId: string },
         vFormat: string,
+        token: string,
         originOp: string,
         traceContext: ObjectMDData['traceContext'],
         log: werelogs.Logger,
@@ -2027,7 +2049,7 @@ class MongoClientInterface {
                     'value.isPHD': true,
                     'value.versionId': mst.versionId,
                 };
-                this.internalDeleteObject(c, bucketName, masterKey, filter, null, originOp, traceContext, log, err => {
+                this.internalDeleteObject(c, bucketName, masterKey, filter, token, originOp, traceContext, log, err => {
                     if (err) {
                         // the PHD master might get updated when a PUT is performed
                         // before the repair is done, we don't want to return an error
@@ -2087,6 +2109,9 @@ class MongoClientInterface {
         const masterKey = formatMasterKey(objName, params.vFormat);
         const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
         const _vid = generateVersionId(this.instanceId, this.replicationGroupId);
+        // shared by the version and placeholder deletes, whose events are
+        // matched against each other downstream
+        const token = uuidv4();
         async.series(
             [
                 next =>
@@ -2120,7 +2145,7 @@ class MongoClientInterface {
                         bucketName,
                         versionKey,
                         {},
-                        params,
+                        token,
                         originOp,
                         traceContext,
                         log,
@@ -2150,6 +2175,7 @@ class MongoClientInterface {
                     objName,
                     { versionId: _vid },
                     params.vFormat,
+                    token,
                     originOp,
                     traceContext,
                     log,
@@ -2185,7 +2211,7 @@ class MongoClientInterface {
         traceContext?: ObjectMDData['traceContext'],
     ) {
         const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
-        this.internalDeleteObject(c, bucketName, versionKey, {}, params, originOp, traceContext, log, err => {
+        this.internalDeleteObject(c, bucketName, versionKey, {}, undefined, originOp, traceContext, log, err => {
             if (err) {
                 if (err.is.NoSuchKey) {
                     log.error('deleteObjectVerNotMaster: unable to find target object to delete', {
@@ -2321,7 +2347,7 @@ class MongoClientInterface {
         traceContext?: ObjectMDData['traceContext'],
     ) {
         const masterKey = formatMasterKey(objName, params.vFormat);
-        this.internalDeleteObject(c, bucketName, masterKey, {}, params, originOp, traceContext, log, err => {
+        this.internalDeleteObject(c, bucketName, masterKey, {}, undefined, originOp, traceContext, log, err => {
             if (err) {
                 if (err.is.NoSuchKey) {
                     return cb(null);
@@ -2342,16 +2368,21 @@ class MongoClientInterface {
      * Flags the object before deleting it, this is done
      * to keep object metadata in the oplog, as oplog delete
      * events don't contain any object metadata
+     *
+     * The object is marked as deleted and then deleted, in a single bulkWrite.
+     * Success means this call removed it, so the caller may delete the data it
+     * references; of several concurrent deletes only one succeeds.
      * @param {Object} collection MongoDB collection
      * @param {string} bucketName bucket name
      * @param {string} key Key of the object to delete
      * @param {object} filter additional query filters
-     * @param {object} params request params
+     * @param {string} [token] value marking the object as deleted, unique to the
+     * request: a request deleting several keys of one object passes the same
+     * token, as consumers pair those events by comparing their values
      * @param {String} [originOp=s3:ObjectRemoved:Delete] origin operation
      * @param {Object} [traceContext] trace context of the request
      * @param {Logger} log logger instance
      * @param {Function} cb callback containing error
-     * and BulkWriteResult
      * @return {undefined}
      */
     internalDeleteObject(
@@ -2359,167 +2390,54 @@ class MongoClientInterface {
         bucketName: string,
         key: string,
         filter: UpdateFilter<ObjectMetastoreDocument>,
-        params: ObjectMDOperationParams | null,
+        token: string = uuidv4(),
         originOp = 's3:ObjectRemoved:Delete',
         traceContext: ObjectMDData['traceContext'],
         log: werelogs.Logger,
         cb: ArsenalCallback<unknown>,
     ) {
-        // filter used when deleting object
-        const deleteFilter = Object.assign(
-            {
-                _id: key,
-            },
-            filter,
-        );
-
-        if (params && params.doesNotNeedOpogUpdate) {
-            // If flag is true, directly delete object
-            return collection
-                .deleteOne(deleteFilter)
-                .then(result => {
-                    // In case of race conditions (e.g. two concurrent deletes), or invalid state
-                    // (e.g. object is already deleted), the result.deletedCount will be 0
-                    // without error, and we need to catch it because the API might continue and
-                    // delete the actual data, leading to an invalid state, where MongoDB references
-                    // and object not in the data layers anymore.
-                    if (!result || result?.deletedCount != 1) {
-                        log.debug('internalDeleteObject: object not found or already deleted', {
-                            bucket: bucketName,
-                            object: key,
-                        });
-                        return cb(errors.NoSuchKey);
-                    }
-                    return cb(null, undefined);
-                })
-                .catch(err => {
-                    log.error('internalDeleteObject: error deleting object', {
+        return this.client
+            .bulkWrite<ObjectNamespaces>(
+                [
+                    markObjectDeletedOperation(collection.namespace, key, filter, token, originOp, traceContext),
+                    {
+                        name: 'deleteOne',
+                        namespace: collection.namespace,
+                        // only the object this call marked
+                        filter: { '_id': key, 'value.deleted': token, ...filter },
+                    },
+                ],
+                { ordered: true },
+            )
+            .then(result => {
+                if (result.matchedCount === 0) {
+                    // Object is gone, or a concurrent delete marked it first:
+                    // either way this call did not remove it.
+                    log.debug('internalDeleteObject: object not found or already deleted', {
                         bucket: bucketName,
                         object: key,
-                        error: err.message,
                     });
-                    // wrong error type in "no found" case
-                    return cb(errors.InternalError);
-                });
-        }
-
-        // filter used when finding and updating object
-        const findFilter = Object.assign(
-            {
-                _id: key,
-                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-            },
-            filter,
-        );
-
-        const updateDeleteFilter = Object.assign(
-            {
-                '_id': key,
-                'value.deleted': true,
-            },
-            filter,
-        );
-        return async.waterfall(
-            [
-                // Adding delete flag when getting the object
-                // to avoid having race conditions.
-                next =>
-                    collection
-                        .findOneAndUpdate(
-                            findFilter,
-                            {
-                                $set: {
-                                    '_id': key,
-                                    'value.deleted': true,
-                                },
-                            },
-                            {
-                                includeResultMetadata: true,
-                                upsert: false,
-                            },
-                        )
-                        .then(doc => {
-                            if (!doc.value) {
-                                log.error('internalDeleteObject: unable to find target object to delete', {
-                                    bucket: bucketName,
-                                    object: key,
-                                });
-                                return next(errors.NoSuchKey);
-                            }
-                            const obj = doc.value;
-                            const objMetadata = new ObjectMD(obj.value);
-                            objMetadata.setOriginOp(originOp);
-                            objMetadata.setDeleted(true);
-                            setTraceContext(objMetadata.getValue(), traceContext);
-                            return next(null, objMetadata.getValue());
-                        })
-                        .catch(err => {
-                            log.error('internalDeleteObject: error getting object', {
-                                bucket: bucketName,
-                                object: key,
-                                error: err.message,
-                            });
-                            return next(errors.InternalError);
-                        }),
-                // We update the full object to get the whole object metadata
-                // in the oplog update event
-                (objMetadata, next) =>
-                    collection
-                        .bulkWrite(
-                            [
-                                {
-                                    updateOne: {
-                                        filter: updateDeleteFilter,
-                                        update: {
-                                            $set: { _id: key, value: objMetadata },
-                                        },
-                                        upsert: false,
-                                    },
-                                },
-                                {
-                                    deleteOne: {
-                                        filter: updateDeleteFilter,
-                                    },
-                                },
-                            ],
-                            { ordered: true },
-                        )
-                        .then(result => {
-                            // in case of race conditions, the bulk operation might fail
-                            // in this case we return a DeleteConflict error
-                            if (!result || !result.ok) {
-                                log.debug('internalDeleteObject: bulk operation failed', {
-                                    bucket: bucketName,
-                                    object: key,
-                                });
-                                return next(errors.DeleteConflict);
-                            }
-                            if (result.deletedCount === 0) {
-                                log.debug('internalDeleteObject: object not found or already deleted', {
-                                    bucket: bucketName,
-                                    object: key,
-                                });
-                                return next(errors.DeleteConflict);
-                            }
-                            return next(null);
-                        })
-                        .catch(err => next(err)),
-            ],
-            (err, res) => {
-                if (err) {
-                    if (err instanceof ArsenalError) {
-                        return cb(err);
-                    }
-                    log.error('internalDeleteObject: error deleting object', {
-                        bucket: bucketName,
-                        object: key,
-                        error: err.message,
-                    });
-                    return cb(errors.InternalError);
+                    return cb(errors.NoSuchKey);
                 }
-                return cb(null, res);
-            },
-        );
+                if (result.deletedCount === 0) {
+                    // The marked object was removed or revived by a third party:
+                    // the data it references may still be needed.
+                    log.debug('internalDeleteObject: marked object was not deleted', {
+                        bucket: bucketName,
+                        object: key,
+                    });
+                    return cb(errors.DeleteConflict);
+                }
+                return cb(null, undefined);
+            })
+            .catch(err => {
+                log.error('internalDeleteObject: error deleting object', {
+                    bucket: bucketName,
+                    object: key,
+                    error: err.message,
+                });
+                return cb(errors.InternalError);
+            });
     }
 
     /**
@@ -3293,7 +3211,7 @@ class MongoClientInterface {
                 bucketName,
                 masterKey,
                 filter,
-                null,
+                undefined,
                 undefined,
                 traceContext,
                 log,

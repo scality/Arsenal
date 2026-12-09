@@ -6,7 +6,7 @@
     },
     "config": {
         "mongodbMemoryServer": {
-            "version": "8.0.23"
+            "version": "8.0.30"
         }
     },
     "description": "Common utilities for the S3 project components",
@@ -109,6 +109,7 @@
         "dev": "nodemon --ext ts --ignore build --exec \"yarn build\"",
         "ft_pykmip_test": "jest tests/functional/pykmip",
         "ft_test": "jest tests/functional --testTimeout=120000 --forceExit --testPathIgnorePatterns tests/functional/pykmip",
+        "ft_test_mongodb": "jest tests/functional/metadata/mongodb --testTimeout=120000 --forceExit",
         "lint": "eslint $(git ls-files '*.ts' '*.js')",
         "lint_md": "mdlint $(git ls-files '*.md')",
         "lint_yml": "yamllint $(git ls-files '*.yml')",
