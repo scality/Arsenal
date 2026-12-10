@@ -139,3 +139,47 @@ describe('JSONResponseBackend: ', () => {
         );
     });
 });
+
+describe('responseJSONBody censor: ', () => {
+    const buildResponse = () => ({
+        setHeader: jest.fn(),
+        writeHead: jest.fn(),
+        end: jest.fn(),
+    });
+
+    it('Should pass the censor to the 200 answer', () => {
+        const json = '{"secret":"hunter2"}';
+        const response = buildResponse();
+        const log = logger.newRequestLogger();
+        const trace = jest.spyOn(log, 'trace');
+        const censored = JSON.stringify({ secret: '***' });
+        const censor = jest.fn(() => censored);
+
+        // @ts-ignore
+        responseJSONBody(null, json, response, log, null, censor);
+
+        expect(censor).toHaveBeenCalledTimes(1);
+        expect(censor).toHaveBeenCalledWith(json);
+        expect(trace).toHaveBeenCalledWith('sending success json response', { json: censored });
+        expect(JSON.stringify(trace.mock.calls)).not.toContain('hunter2');
+        expect(response.end).toHaveBeenCalledWith(json, 'utf8', expect.any(Function));
+    });
+
+    it('Should never call the censor for an error answer', () => {
+        const response = buildResponse();
+        const log = logger.newRequestLogger();
+        const trace = jest.spyOn(log, 'trace');
+        const censor = jest.fn(() => 'censored');
+
+        // @ts-ignore
+        responseJSONBody(errors.InvalidArgument, '{"secret":"hunter2"}', response, log, null, censor);
+
+        expect(censor).not.toHaveBeenCalled();
+        expect(trace).not.toHaveBeenCalledWith('sending success json response', expect.anything());
+        expect(response.writeHead).toHaveBeenCalledWith(
+            400,
+            expect.objectContaining({ 'Content-Type': 'application/json' }),
+        );
+        expect(JSON.parse(response.end.mock.calls[0][0])).toHaveProperty('code', 'InvalidArgument');
+    });
+});

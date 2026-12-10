@@ -59,6 +59,19 @@ export type CallApiMethod = (
     callback: (err: ArsenalError | Error | null, ...data: any[]) => void,
 ) => void;
 
+/**
+ * Signature that every response backend gives to its success answer.
+ * The optional censor gets the body and returns the string to put in
+ * the trace line. A backend that does not trace the body ignores it.
+ */
+type OkResponse = (
+    payload: string,
+    response: http.ServerResponse,
+    log: RequestLogger,
+    additionalHeaders?: Record<string, string> | null,
+    censor?: (payload: string) => string,
+) => http.ServerResponse;
+
 interface VaultClientError {
     code: string | number;
     description: string;
@@ -151,6 +164,7 @@ export const XMLResponseBackend = {
      * @param log - Werelogs logger
      * @param additionalHeaders -- additional headers to add
      *   to response
+     * @param censor -- ignored. The XML trace line holds the body as it is.
      * @return response - response object with additional headers
      */
     okResponse: function okXMLResponse(
@@ -173,7 +187,7 @@ export const XMLResponseBackend = {
                 httpCode: response.statusCode,
             });
         });
-    },
+    } satisfies OkResponse,
 
     errorResponse: function errorXMLResponse(
         errCode: ArsenalError | Error,
@@ -244,6 +258,10 @@ export const JSONResponseBackend = {
      * @param log - Werelogs logger
      * @param additionalHeaders -- additional headers to add
      *   to response
+     * @param censor -- optional function that gets the JSON body and
+     *   returns the string to put in the trace line in place of the body.
+     *   If it throws, the trace line holds no body. The response body is
+     *   never changed.
      * @return response - response object with additional headers
      */
     okResponse: function okJSONResponse(
@@ -251,19 +269,28 @@ export const JSONResponseBackend = {
         response: http.ServerResponse,
         log: RequestLogger,
         additionalHeaders?: Record<string, string> | null,
+        censor?: (json: string) => string,
     ) {
+        let traced: { json: string } | { censorFailed: true } = { json };
+        if (censor) {
+            try {
+                traced = { json: censor(json) };
+            } catch {
+                traced = { censorFailed: true };
+            }
+        }
         const bytesSent = Buffer.byteLength(json);
         log.addDefaultFields({ bytesSent });
         setCommonResponseHeaders(additionalHeaders, response, log);
         response.writeHead(200, { 'Content-type': 'application/json' });
-        log.trace('sending success json response', { json });
+        log.trace('sending success json response', traced);
         storeServerAccessLogFields(response, process.hrtime.bigint(), undefined, bytesSent);
         return response.end(json, 'utf8', () => {
             log.end().info('responded with JSON', {
                 httpCode: response.statusCode,
             });
         });
-    },
+    } satisfies OkResponse,
 
     errorResponse: function errorJSONResponse(
         errCode: ArsenalError | Error,
@@ -534,19 +561,25 @@ export function retrieveData(
     );
 }
 
+type ResponseBackend = {
+    errorResponse: typeof XMLResponseBackend.errorResponse;
+    okResponse: OkResponse;
+};
+
 function _responseBody(
-    responseBackend: typeof XMLResponseBackend,
+    responseBackend: ResponseBackend,
     errCode: ArsenalError | Error | null | undefined,
     payload: string | null,
     response: http.ServerResponse,
     log: RequestLogger,
     additionalHeaders?: Record<string, string> | null,
+    censor?: (payload: string) => string,
 ) {
     if (errCode && !response.headersSent) {
         return responseBackend.errorResponse(errCode, response, log, additionalHeaders);
     }
     if (!response.headersSent && payload) {
-        return responseBackend.okResponse(payload, response, log, additionalHeaders);
+        return responseBackend.okResponse(payload, response, log, additionalHeaders, censor);
     }
     return undefined;
 }
@@ -595,6 +628,8 @@ export function responseXMLBody(
  * @param log - Werelogs logger
  * @param [additionalHeaders] - additionalHeaders to add
  * to response
+ * @param [censor] - for a success answer only: gets the JSON body and
+ * returns the string that the trace line holds in place of the body
  * @return - error or success response utility
  */
 export function responseJSONBody(
@@ -603,8 +638,9 @@ export function responseJSONBody(
     response: http.ServerResponse,
     log: RequestLogger,
     additionalHeaders?: Record<string, string> | null,
+    censor?: (json: string) => string,
 ) {
-    return _responseBody(JSONResponseBackend, errCode, json, response, log, additionalHeaders);
+    return _responseBody(JSONResponseBackend, errCode, json, response, log, additionalHeaders, censor);
 }
 
 /**
