@@ -24,10 +24,11 @@ export default function constructChunkStringToSign(
         currentChunkHash = constants.emptyStringHash;
     } else {
         const hash = crypto.createHash('sha256');
-        const temp = justDataChunk instanceof Buffer
-            ? hash.update(justDataChunk)
-            : hash.update(justDataChunk, 'binary');
-        currentChunkHash = temp.digest('hex');
+        // Strings must stay in binary form to match AWS chunk signing format.
+        const chunkHash = typeof justDataChunk === 'string'
+            ? hash.update(justDataChunk, 'binary')
+            : hash.update(justDataChunk);
+        currentChunkHash = chunkHash.digest('hex');
     }
     return `AWS4-HMAC-SHA256-PAYLOAD\n${timestamp}\n` +
         `${credentialScope}\n${lastSignature}\n` +

@@ -14,6 +14,7 @@ import {
 } from './validateInputs';
 import { AuthV4RequestParams } from '../Vault';
 import { AuthResult } from '../auth';
+import { type ArsenalRequest } from '../../types/ArsenalRequest';
 
 /**
  * V4 header auth check
@@ -24,7 +25,7 @@ import { AuthResult } from '../auth';
  * @param awsService - Aws service ('iam' or 's3')
  */
 export function check(
-    request: any,
+    request: ArsenalRequest,
     log: RequestLogger,
     data: Record<string, string>,
     awsService: string
@@ -139,9 +140,7 @@ export function check(
     // note that expiration can be shortened so
     // expiry is as set out in the policy.
 
-    // 15 minutes in seconds
-    const expiry = (15 * 60);
-    const isTimeSkewed = checkTimeSkew(timestampCompact, expiry, log);
+    const isTimeSkewed = checkTimeSkew(timestampCompact, constants.requestExpirySeconds, log);
     if (isTimeSkewed) {
         return { err: errors.RequestTimeTooSkewed };
     }

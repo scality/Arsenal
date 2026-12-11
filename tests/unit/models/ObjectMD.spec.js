@@ -1,8 +1,8 @@
 const assert = require('assert');
 const ObjectMD = require('../../../lib/models/ObjectMD').default;
+const ObjectMDChecksum = require('../../../lib/models/ObjectMDChecksum').default;
 const constants = require('../../../lib/constants');
-const ExternalNullVersionId = require('../../../lib/versioning/constants')
-    .VersioningConstants.ExternalNullVersionId;
+const ExternalNullVersionId = require('../../../lib/versioning/constants').VersioningConstants.ExternalNullVersionId;
 
 const retainDate = new Date();
 retainDate.setDate(retainDate.getDate() + 1);
@@ -52,20 +52,27 @@ describe('ObjectMD class setters/getters', () => {
         ['AmzEncryptionKeyId', 'encryption-key-id'],
         ['AmzEncryptionCustomerAlgorithm', null, ''],
         ['AmzEncryptionCustomerAlgorithm', 'customer-algorithm'],
-        ['Acl', null, {
-            Canned: 'private',
-            FULL_CONTROL: [],
-            WRITE_ACP: [],
-            READ: [],
-            READ_ACP: [],
-        }],
-        ['Acl', {
-            Canned: 'public',
-            FULL_CONTROL: ['id'],
-            WRITE_ACP: ['id'],
-            READ: ['id'],
-            READ_ACP: ['id'],
-        }],
+        [
+            'Acl',
+            null,
+            {
+                Canned: 'private',
+                FULL_CONTROL: [],
+                WRITE_ACP: [],
+                READ: [],
+                READ_ACP: [],
+            },
+        ],
+        [
+            'Acl',
+            {
+                Canned: 'public',
+                FULL_CONTROL: ['id'],
+                WRITE_ACP: ['id'],
+                READ: ['id'],
+                READ_ACP: ['id'],
+            },
+        ],
         ['Key', null, ''],
         ['Key', 'key'],
         ['Location', null, []],
@@ -83,55 +90,71 @@ describe('ObjectMD class setters/getters', () => {
         ['VersionId', null, undefined],
         ['VersionId', '111111'],
         ['Tags', null, {}],
-        ['Tags', {
-            key: 'value',
-        }],
+        [
+            'Tags',
+            {
+                key: 'value',
+            },
+        ],
         ['Tags', null, {}],
         ['UploadId', null, undefined],
         ['UploadId', 'abcdefghi'],
-        ['ReplicationInfo', null, {
-            status: '',
-            backends: [],
-            content: [],
-            destination: '',
-            storageClass: '',
-            role: '',
-            storageType: '',
-            dataStoreVersionId: '',
-            isNFS: undefined,
-        }],
-        ['ReplicationInfo', {
-            status: 'PENDING',
-            backends: [{
-                site: 'zenko',
+        [
+            'ReplicationInfo',
+            null,
+            {
+                status: '',
+                backends: [],
+                content: [],
+                destination: undefined,
+                storageClass: undefined,
+                role: undefined,
+                storageType: undefined,
+                dataStoreVersionId: undefined,
+                isNFS: undefined,
+                isReplica: undefined,
+            },
+        ],
+        [
+            'ReplicationInfo',
+            {
                 status: 'PENDING',
-                dataStoreVersionId: 'a',
-            }],
-            content: ['DATA', 'METADATA'],
-            destination: 'destination-bucket',
-            storageClass: 'STANDARD',
-            role: 'arn:aws:iam::account-id:role/src-resource,' +
-                'arn:aws:iam::account-id:role/dest-resource',
-            storageType: 'aws_s3',
-            dataStoreVersionId: '',
-            isNFS: undefined,
-        }],
+                backends: [
+                    {
+                        site: 'zenko',
+                        status: 'PENDING',
+                        dataStoreVersionId: 'a',
+                    },
+                ],
+                content: ['DATA', 'METADATA'],
+                destination: 'destination-bucket',
+                storageClass: 'STANDARD',
+                role: 'arn:aws:iam::account-id:role/src-resource,' + 'arn:aws:iam::account-id:role/dest-resource',
+                storageType: 'aws_s3',
+                dataStoreVersionId: '',
+                isNFS: undefined,
+                isReplica: undefined,
+            },
+        ],
         ['DataStoreName', null, ''],
         ['ReplicationIsNFS', null, false],
         ['ReplicationIsNFS', true],
-        ['AzureInfo', {
-            containerPublicAccess: 'container',
-            containerStoredAccessPolicies: [],
-            containerImmutabilityPolicy: {},
-            containerLegalHoldStatus: false,
-            containerDeletionInProgress: false,
-            blobType: 'BlockBlob',
-            blobContentMD5: 'ABCDEF==',
-            blobCopyInfo: {},
-            blobSequenceNumber: 42,
-            blobAccessTierChangeTime: 'abcdef',
-            blobUncommitted: false,
-        }],
+        [
+            'AzureInfo',
+            {
+                containerPublicAccess: 'container',
+                containerStoredAccessPolicies: [],
+                containerImmutabilityPolicy: {},
+                containerLegalHoldStatus: false,
+                containerDeletionInProgress: false,
+                blobType: 'BlockBlob',
+                blobContentMD5: 'ABCDEF==',
+                blobCopyInfo: {},
+                blobSequenceNumber: 42,
+                blobAccessTierChangeTime: 'abcdef',
+                blobUncommitted: false,
+            },
+        ],
         ['LegalHold', null, false],
         ['LegalHold', true],
         ['RetentionMode', 'GOVERNANCE'],
@@ -152,8 +175,7 @@ describe('ObjectMD class setters/getters', () => {
                 md[`set${property}`](testValue);
             }
             const value = md[`get${property}`]();
-            if ((testValue !== null && typeof testValue === 'object') ||
-                typeof defaultValue === 'object') {
+            if ((testValue !== null && typeof testValue === 'object') || typeof defaultValue === 'object') {
                 assert.deepStrictEqual(value, testValue || defaultValue);
             } else if (testValue !== null) {
                 assert.strictEqual(value, testValue);
@@ -163,49 +185,80 @@ describe('ObjectMD class setters/getters', () => {
         });
     });
 
+    it('getReplicationIsReplica: returns true when status is REPLICA', () => {
+        md.setReplicationStatus('REPLICA');
+        assert.strictEqual(
+            md.getReplicationIsReplica(),
+            true,
+            'status REPLICA alone can be used to determine isReplica',
+        );
+    });
+
+    it('getReplicationIsReplica: survives status transition to PENDING (cascade)', () => {
+        md.setReplicationInfo({
+            status: 'REPLICA',
+            isReplica: true,
+            backends: [],
+            content: [],
+            destination: '',
+            role: '',
+        });
+        md.setReplicationStatus('PENDING');
+        assert.strictEqual(md.getReplicationIsReplica(), true, 'isReplica must survive status changes');
+    });
+
     it('ObjectMD::setReplicationSiteStatus', () => {
         md.setReplicationInfo({
-            backends: [{
-                site: 'zenko',
-                status: 'PENDING',
-                dataStoreVersionId: 'a',
-            }],
+            backends: [
+                {
+                    site: 'zenko',
+                    status: 'PENDING',
+                    dataStoreVersionId: 'a',
+                },
+            ],
         });
-        md.setReplicationSiteStatus('zenko', 'COMPLETED');
-        assert.deepStrictEqual(md.getReplicationInfo().backends, [{
-            site: 'zenko',
-            status: 'COMPLETED',
-            dataStoreVersionId: 'a',
-        }]);
+        md.setReplicationSiteStatus({ site: 'zenko' }, 'COMPLETED');
+        assert.deepStrictEqual(md.getReplicationInfo().backends, [
+            {
+                site: 'zenko',
+                status: 'COMPLETED',
+                dataStoreVersionId: 'a',
+            },
+        ]);
+    });
+
+    it('copying an ObjectMD does not share replication info', () => {
+        const source = new ObjectMD().setReplicationStatus('PENDING').setReplicationBackends([
+            { site: 'a', status: 'PENDING', dataStoreVersionId: '' },
+            { site: 'b', status: 'PENDING', dataStoreVersionId: '' },
+        ]);
+        const copy = new ObjectMD(source);
+        copy.setReplicationStatus('REPLICA')
+            .setReplicationSiteStatus({ site: 'a' }, 'COMPLETED')
+            .setReplicationSiteDataStoreVersionId({ site: 'a' }, 'v1');
+        copy.getReplicationBackends().pop();
+        assert.strictEqual(source.getReplicationStatus(), 'PENDING');
+        assert.deepStrictEqual(source.getReplicationBackends(), [
+            { site: 'a', status: 'PENDING', dataStoreVersionId: '' },
+            { site: 'b', status: 'PENDING', dataStoreVersionId: '' },
+        ]);
     });
 
     it('ObjectMD::setReplicationBackends', () => {
-        md.setReplicationBackends([{
-            site: 'a',
-            status: 'b',
-            dataStoreVersionId: 'c',
-        }]);
-        assert.deepStrictEqual(md.getReplicationBackends(), [{
-            site: 'a',
-            status: 'b',
-            dataStoreVersionId: 'c',
-        }]);
-    });
-
-    it('ObjectMD::setReplicationStorageType', () => {
-        md.setReplicationStorageType('a');
-        assert.strictEqual(md.getReplicationStorageType(), 'a');
-    });
-
-    it('ObjectMD::setReplicationStorageClass', () => {
-        md.setReplicationStorageClass('a');
-        assert.strictEqual(md.getReplicationStorageClass(), 'a');
-    });
-
-    it('ObjectMD::setReplicationTargetBucket', () => {
-        const bucketName = 'bucket0';
-        md.setReplicationTargetBucket(bucketName);
-        assert.strictEqual(md.getReplicationTargetBucket(), bucketName);
+        md.setReplicationBackends([
+            {
+                site: 'a',
+                status: 'b',
+                dataStoreVersionId: 'c',
+            },
+        ]);
+        assert.deepStrictEqual(md.getReplicationBackends(), [
+            {
+                site: 'a',
+                status: 'b',
+                dataStoreVersionId: 'c',
+            },
+        ]);
     });
 
     it('ObjectMD::setReplicationRoles', () => {
@@ -214,43 +267,123 @@ describe('ObjectMD class setters/getters', () => {
         assert.strictEqual(md.getReplicationRoles(), roles);
     });
 
+    it('getReplicationRoles(site) composes source + per-backend role', () => {
+        md.setReplicationInfo({
+            status: 'PENDING',
+            content: [],
+            role: 'arn:aws:iam::111:role/src',
+            backends: [
+                {
+                    site: 'crr-a',
+                    status: 'PENDING',
+                    dataStoreVersionId: '',
+                    role: 'arn:aws:iam::222:role/dst',
+                },
+            ],
+        });
+        assert.strictEqual(
+            md.getReplicationRoles({ site: 'crr-a' }),
+            'arn:aws:iam::111:role/src,arn:aws:iam::222:role/dst',
+        );
+    });
+
+    it('getReplicationRoles(site) falls back to top-level when backend has no role', () => {
+        md.setReplicationInfo({
+            status: 'PENDING',
+            content: [],
+            role: 'arn:aws:iam::111:role/src,arn:aws:iam::222:role/dst',
+            backends: [
+                {
+                    site: 'crr-a',
+                    status: 'PENDING',
+                    dataStoreVersionId: '',
+                },
+            ],
+        });
+        assert.strictEqual(
+            md.getReplicationRoles({ site: 'crr-a' }),
+            'arn:aws:iam::111:role/src,arn:aws:iam::222:role/dst',
+        );
+    });
+
+    it('getReplicationTargetBucket(site) returns per-backend destination', () => {
+        md.setReplicationInfo({
+            status: 'PENDING',
+            content: [],
+            role: 'arn:aws:iam::111:role/src',
+            backends: [
+                {
+                    site: 'crr-a',
+                    status: 'PENDING',
+                    dataStoreVersionId: '',
+                    destination: 'arn:aws:s3:::bucket-a',
+                },
+            ],
+        });
+        assert.strictEqual(md.getReplicationTargetBucket({ site: 'crr-a' }), 'bucket-a');
+    });
+
+    it('getReplicationTargetBucket(site) falls back to top-level destination', () => {
+        md.setReplicationInfo({
+            status: 'PENDING',
+            content: [],
+            role: 'arn:aws:iam::111:role/src',
+            destination: 'arn:aws:s3:::legacy',
+            backends: [
+                {
+                    site: 'crr-a',
+                    status: 'PENDING',
+                    dataStoreVersionId: '',
+                },
+            ],
+        });
+        assert.strictEqual(md.getReplicationTargetBucket({ site: 'crr-a' }), 'legacy');
+    });
+
     it('ObjectMD::getReplicationSiteStatus', () => {
         md.setReplicationInfo({
-            backends: [{
-                site: 'zenko',
-                status: 'PENDING',
-                dataStoreVersionId: 'a',
-            }],
+            backends: [
+                {
+                    site: 'zenko',
+                    status: 'PENDING',
+                    dataStoreVersionId: 'a',
+                },
+            ],
         });
-        assert.strictEqual(md.getReplicationSiteStatus('zenko'), 'PENDING');
+        assert.strictEqual(md.getReplicationSiteStatus({ site: 'zenko' }), 'PENDING');
     });
 
     it('ObjectMD::setReplicationSiteDataStoreVersionId', () => {
         md.setReplicationInfo({
-            backends: [{
+            backends: [
+                {
+                    site: 'zenko',
+                    status: 'PENDING',
+                    dataStoreVersionId: 'a',
+                },
+            ],
+        });
+        md.setReplicationSiteDataStoreVersionId({ site: 'zenko' }, 'b');
+        assert.deepStrictEqual(md.getReplicationInfo().backends, [
+            {
                 site: 'zenko',
                 status: 'PENDING',
-                dataStoreVersionId: 'a',
-            }],
-        });
-        md.setReplicationSiteDataStoreVersionId('zenko', 'b');
-        assert.deepStrictEqual(md.getReplicationInfo().backends, [{
-            site: 'zenko',
-            status: 'PENDING',
-            dataStoreVersionId: 'b',
-        }]);
+                dataStoreVersionId: 'b',
+            },
+        ]);
     });
 
     it('ObjectMD::getReplicationSiteDataStoreVersionId', () => {
         md.setReplicationInfo({
-            backends: [{
-                site: 'zenko',
-                status: 'PENDING',
-                dataStoreVersionId: 'a',
-            }],
+            backends: [
+                {
+                    site: 'zenko',
+                    status: 'PENDING',
+                    dataStoreVersionId: 'a',
+                },
+            ],
         });
-        assert.strictEqual(
-            md.getReplicationSiteDataStoreVersionId('zenko'), 'a');
+        assert.strictEqual(md.getReplicationSiteDataStoreVersionId({ site: 'zenko' }), 'a');
     });
 
     it('ObjectMd::isMultipartUpload', () => {
@@ -271,7 +404,7 @@ describe('ObjectMD class setters/getters', () => {
             // This one should be changed to 'x-amz-meta-foobar'
             'x-ms-meta-foobar': 'bar',
             // ACLs are updated
-            'acl': {
+            acl: {
                 FULL_CONTROL: ['john'],
             },
         });
@@ -294,22 +427,22 @@ describe('ObjectMD class setters/getters', () => {
     });
 
     it('ObjectMD::microVersionId unset', () => {
-        assert.strictEqual(md.getMicroVersionId(), null);
+        assert.strictEqual(md.getMicroVersionId(), undefined);
     });
 
     it('ObjectMD::microVersionId set', () => {
-        const generatedIds = new Set();
+        const generatedIds = [];
         for (let i = 0; i < 100; ++i) {
-            md.updateMicroVersionId();
-            generatedIds.add(md.getMicroVersionId());
+            md.updateMicroVersionId('instance', 'RG001');
+            generatedIds.push(md.getMicroVersionId());
         }
         // all generated IDs should be different
-        assert.strictEqual(generatedIds.size, 100);
-        generatedIds.forEach(key => {
-            // length is always 16 in hex because leading 0s are
-            // also encoded in the 8-byte random buffer.
-            assert.strictEqual(key.length, 16);
-        });
+        assert.strictEqual(new Set(generatedIds).size, 100);
+        // microVersionIds use the versionId format (reversed time ordered):
+        // newer values sort before older ones lexicographically.
+        for (let i = 1; i < generatedIds.length; ++i) {
+            assert(generatedIds[i] < generatedIds[i - 1]);
+        }
     });
 
     it('ObjectMD::set/getRetentionMode', () => {
@@ -419,10 +552,8 @@ describe('ObjectMD import from stored blob', () => {
         assert.strictEqual(importedRes.error, undefined);
         const importedMd = importedRes.result;
         const valueImported = importedMd.getValue();
-        assert.strictEqual(valueImported['md-model-version'],
-            constants.mdModelVersion);
-        assert.deepStrictEqual(valueImported.location,
-            [{ key: 'stringLocation' }]);
+        assert.strictEqual(valueImported['md-model-version'], constants.mdModelVersion);
+        assert.deepStrictEqual(valueImported.location, [{ key: 'stringLocation' }]);
     });
 
     it('should keep null location as is', () => {
@@ -449,21 +580,19 @@ describe('ObjectMD import from stored blob', () => {
         assert.strictEqual(importedRes.error, undefined);
         const importedMd = importedRes.result;
         const valueImported = importedMd.getValue();
-        assert.strictEqual(valueImported['md-model-version'],
-            constants.mdModelVersion);
+        assert.strictEqual(valueImported['md-model-version'], constants.mdModelVersion);
         assert.notStrictEqual(valueImported.dataStoreName, undefined);
     });
 
-    it('should return undefined for dataStoreVersionId if no object location',
-        () => {
-            const md = new ObjectMD();
-            const value = md.getValue();
-            const jsonMd = JSON.stringify(value);
-            const importedRes = ObjectMD.createFromBlob(jsonMd);
-            assert.strictEqual(importedRes.error, undefined);
-            const importedMd = importedRes.result;
-            assert.strictEqual(importedMd.getDataStoreVersionId(), undefined);
-        });
+    it('should return undefined for dataStoreVersionId if no object location', () => {
+        const md = new ObjectMD();
+        const value = md.getValue();
+        const jsonMd = JSON.stringify(value);
+        const importedRes = ObjectMD.createFromBlob(jsonMd);
+        assert.strictEqual(importedRes.error, undefined);
+        const importedMd = importedRes.result;
+        assert.strictEqual(importedMd.getDataStoreVersionId(), undefined);
+    });
 
     it('should get dataStoreVersionId if saved in object location', () => {
         const md = new ObjectMD();
@@ -476,8 +605,7 @@ describe('ObjectMD import from stored blob', () => {
         const importedRes = ObjectMD.createFromBlob(jsonMd);
         assert.strictEqual(importedRes.error, undefined);
         const importedMd = importedRes.result;
-        assert.strictEqual(importedMd.getDataStoreVersionId(),
-            dummyLocation.dataStoreVersionId);
+        assert.strictEqual(importedMd.getDataStoreVersionId(), dummyLocation.dataStoreVersionId);
     });
 
     it('should return an error if blob is malformed JSON', () => {
@@ -496,7 +624,7 @@ describe('getAttributes static method', () => {
             'cache-control': true,
             'content-disposition': true,
             'content-encoding': true,
-            'expires': true,
+            expires: true,
             'content-length': true,
             'content-type': true,
             'content-md5': true,
@@ -510,25 +638,25 @@ describe('getAttributes static method', () => {
             'x-amz-server-side-encryption-customer-algorithm': true,
             'x-amz-website-redirect-location': true,
             'x-amz-scal-transition-in-progress': true,
-            'acl': true,
-            'key': true,
-            'location': true,
-            'azureInfo': true,
-            'isNull': true,
-            'isNull2': true,
-            'nullVersionId': true,
-            'nullUploadId': true,
-            'isDeleteMarker': true,
-            'versionId': true,
-            'tags': true,
-            'uploadId': true,
-            'replicationInfo': true,
-            'dataStoreName': true,
+            acl: true,
+            key: true,
+            location: true,
+            azureInfo: true,
+            isNull: true,
+            isNull2: true,
+            nullVersionId: true,
+            nullUploadId: true,
+            isDeleteMarker: true,
+            versionId: true,
+            tags: true,
+            uploadId: true,
+            replicationInfo: true,
+            dataStoreName: true,
             'last-modified': true,
             'md-model-version': true,
-            'originOp': true,
-            'deleted': true,
-            'isPHD': true,
+            originOp: true,
+            deleted: true,
+            isPHD: true,
         };
         assert.deepStrictEqual(attributes, expectedResult);
     });
@@ -858,5 +986,72 @@ describe('ObjectMD::getEncodedVersionId', () => {
         objMd.setVersionId(versionId);
         objMd.setIsNull(true);
         assert.strictEqual(objMd.getEncodedVersionId(), ExternalNullVersionId);
+    });
+});
+
+describe('ObjectMD checksum', () => {
+    const sha256Digest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+
+    it('should store an ObjectMDChecksum instance when setChecksum is called with a valid plain object', () => {
+        const md = new ObjectMD();
+        md.setChecksum({
+            checksumAlgorithm: 'sha256',
+            checksumValue: sha256Digest,
+            checksumType: 'FULL_OBJECT',
+        });
+        const c = md.getChecksum();
+        assert(c instanceof ObjectMDChecksum);
+    });
+
+    it('should throw when setChecksum is given an invalid object', () => {
+        const md = new ObjectMD();
+        assert.throws(() => {
+            md.setChecksum({ checksumAlgorithm: 'sha256' });
+        }, /ObjectMDChecksum/);
+    });
+
+    it('should return null when no checksum is set', () => {
+        const md = new ObjectMD();
+        assert.strictEqual(md.getChecksum(), null);
+    });
+
+    it('should preserve algorithm, value, and type through setChecksum / getChecksum', () => {
+        const md = new ObjectMD();
+        md.setChecksum(new ObjectMDChecksum('crc64nvme', 'HyOpGHolkII=', 'FULL_OBJECT'));
+        const result = md.getChecksum();
+        assert(result !== null);
+        assert.strictEqual(result.checksumAlgorithm, 'crc64nvme');
+        assert.strictEqual(result.checksumValue, 'HyOpGHolkII=');
+        assert.strictEqual(result.checksumType, 'FULL_OBJECT');
+    });
+
+    it('should return an ObjectMDChecksum instance after JSON round-trip', () => {
+        const md = new ObjectMD();
+        md.setChecksum(new ObjectMDChecksum('sha256', sha256Digest, 'FULL_OBJECT'));
+        const { result } = ObjectMD.createFromBlob(md.getSerialized());
+        assert(result !== undefined);
+        assert(result.getChecksum() instanceof ObjectMDChecksum);
+    });
+
+    it('should preserve algorithm, value, and type through JSON round-trip', () => {
+        const md = new ObjectMD();
+        md.setChecksum(new ObjectMDChecksum('sha256', sha256Digest, 'COMPOSITE'));
+        const { result } = ObjectMD.createFromBlob(md.getSerialized());
+        assert(result !== undefined);
+        const c = result.getChecksum();
+        assert.strictEqual(c.checksumAlgorithm, 'sha256');
+        assert.strictEqual(c.checksumValue, sha256Digest);
+        assert.strictEqual(c.checksumType, 'COMPOSITE');
+    });
+
+    it('should preserve a composite checksum value with a part-count suffix through JSON round-trip', () => {
+        const md = new ObjectMD();
+        md.setChecksum(new ObjectMDChecksum('sha256', `${sha256Digest}-3`, 'COMPOSITE'));
+        const { result } = ObjectMD.createFromBlob(md.getSerialized());
+        assert(result !== undefined);
+        const c = result.getChecksum();
+        assert.strictEqual(c.checksumAlgorithm, 'sha256');
+        assert.strictEqual(c.checksumValue, `${sha256Digest}-3`);
+        assert.strictEqual(c.checksumType, 'COMPOSITE');
     });
 });

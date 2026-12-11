@@ -44,6 +44,8 @@ const sharedActionMap = {
     objectGetLegalHold: 's3:GetObjectLegalHold',
     objectGetRetention: 's3:GetObjectRetention',
     objectGetTagging: 's3:GetObjectTagging',
+    objectGetAttributes: 's3:GetObjectAttributes',
+    objectGetVersionAttributes: 's3:GetObjectVersionAttributes',
     objectHead: 's3:GetObject',
     objectPut: 's3:PutObject',
     objectPutACL: 's3:PutObjectAcl',
@@ -56,6 +58,10 @@ const sharedActionMap = {
 
 const actionMapBucketGet = {
     listObjectsV2OptionalAttributes: 'scality:ListBucketOptionalObjectAttributes',
+};
+
+const actionMapObjectGetAttributes = {
+    objectGetAttributesCustom: 'scality:GetObjectAttributesCustom',
 };
 
 const actionMapBucketQuotas = {
@@ -102,6 +108,7 @@ const actionMapRQ = {
     ...actionMapBucketQuotas,
     ...actionMapBucketRateLimit,
     ...actionMapBucketGet,
+    ...actionMapObjectGetAttributes,
 };
 
 // action map used for bucket policies
@@ -166,6 +173,7 @@ const actionMonitoringMapS3 = {
     objectGetLegalHold: 'GetObjectLegalHold',
     objectGetRetention: 'GetObjectRetention',
     objectGetTagging: 'GetObjectTagging',
+    objectGetAttributes: 'GetObjectAttributes',
     objectHead: 'HeadObject',
     objectPut: 'PutObject',
     objectPutACL: 'PutObjectAcl',

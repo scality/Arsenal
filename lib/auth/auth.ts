@@ -18,8 +18,9 @@ import validateAuthConfig from './backends/in_memory/validateAuthConfig';
 import AuthLoader from './backends/in_memory/AuthLoader';
 import Vault, { AuthV2RequestParams, AuthV4RequestParams } from './Vault';
 import RequestContext, { RequestContextType } from '../policyEvaluator/RequestContext';
+import { type ArsenalRequest, type ArsenalClientRequest } from '../types/ArsenalRequest';
 
-export type AuthResult<T> = { err: ArsenalError } | { err: null, params: T };
+export type AuthResult<T> = { err: ArsenalError } | { err: null; params: T };
 
 type AuthenticationOptions = {
     algo?: 'sha1' | 'sha256'; // for v2 auth
@@ -28,6 +29,7 @@ type AuthenticationOptions = {
     logger?: RequestLogger;
     requestContext?: RequestContextType;
     securityToken?: string;
+    targetAccount?: string;
 };
 
 let vault: Vault | null = null;
@@ -71,14 +73,13 @@ function setAuthHandler(handler: Vault) {
  * @return ret.params.data - the auth scheme's specific data
  */
 function extractParams(
-    request: any,
+    request: ArsenalRequest,
     log: RequestLogger,
     awsService: string,
-    data: Record<string, string>
+    data: Record<string, string>,
 ): AuthResult<AuthV2RequestParams | AuthV4RequestParams | AuthInfo> {
-    log.trace('entered', { method: 'Arsenal.auth.server.extractParams' });
     const authHeader = request.headers.authorization;
-    let version: 'v2' |'v4' | null = null;
+    let version: 'v2' | 'v4' | null = null;
     let method: 'query' | 'headers' | null = null;
 
     // Identify auth version and method to dispatch to the right check function
@@ -91,8 +92,7 @@ function extractParams(
         } else if (authHeader.startsWith('AWS4')) {
             version = 'v4';
         } else {
-            log.trace('invalid authorization security header',
-                { header: authHeader });
+            log.trace('invalid authorization security header', { header: authHeader });
             return { err: errors.AccessDenied };
         }
     } else if (data.Signature) {
@@ -106,11 +106,9 @@ function extractParams(
     // Here, either both values are set, or none is set
     if (version !== null && method !== null) {
         if (!checkFunctions[version] || !checkFunctions[version][method]) {
-            log.trace('invalid auth version or method',
-                { version, authMethod: method });
+            log.trace('invalid auth version or method', { version, authMethod: method });
             return { err: errors.NotImplemented };
         }
-        log.trace('identified auth method', { version, authMethod: method });
         return checkFunctions[version][method](request, log, data, awsService);
     }
 
@@ -131,7 +129,7 @@ function extractParams(
  * in multi-object delete request)
  */
 function doAuth(
-    request: any,
+    request: ArsenalRequest,
     log: RequestLogger,
     cb: (err: Error | null, data?: any) => void,
     awsService: string,
@@ -184,10 +182,7 @@ function doAuth(
  * @param path - the request path
  * @param payload - the request payload to hash
  */
-function generateContentMD5Header(
-    path: string,
-    payload: string,
-) {
+function generateContentMD5Header(path: string, payload: string) {
     const encoding = path && path.startsWith('/_/backbeat/') ? 'hex' : 'base64';
     return crypto.createHash('md5').update(payload, 'binary').digest(encoding);
 }
@@ -203,10 +198,12 @@ function generateContentMD5Header(
  * @param [proxyPath] - path that gets proxied by reverse proxy
  * @param [sessionToken] - security token if the access/secret keys
  *                                are temporary credentials from STS
- * @param [payload] - body of the request if any
+ * @param [payload] - body of the request if any. When omitted for a POST
+ *                    request, the querystring-encoded `data` is signed instead
+ *                    (backward-compatible behavior).
  */
 function generateV4Headers(
-    request: any,
+    request: ArsenalClientRequest,
     data: Record<string, string>,
     accessKey: string,
     secretKeyValue: string,
@@ -223,23 +220,27 @@ function generateV4Headers(
     const scopeDate = amzDate.slice(0, amzDate.indexOf('T'));
     const region = 'us-east-1';
     const service = awsService || 'iam';
-    const credentialScope =
-        `${scopeDate}/${region}/${service}/aws4_request`;
+    const credentialScope = `${scopeDate}/${region}/${service}/aws4_request`;
     const timestamp = amzDate;
     const algorithm = 'AWS4-HMAC-SHA256';
 
-    payload = payload || '';
-    if (request.method === 'POST') {
+    // For POST requests, fall back to signing the querystring-encoded `data`
+    // only when no explicit payload is provided, preserving backward
+    // compatibility for callers (e.g. utapi, form POSTs) that rely on this.
+    // When a payload is explicitly passed, sign the real body instead so the
+    // x-amz-content-sha256 header matches what is actually sent (e.g. S3
+    // sub-resource POSTs such as CreateMultipartUpload or DeleteObjects).
+    if (payload === undefined && request.method === 'POST') {
         payload = queryString.stringify(data, undefined, undefined, {
             encodeURIComponent,
         });
     }
-    const payloadChecksum = crypto.createHash('sha256')
-        .update(payload, 'binary').digest('hex');
-    request.setHeader('host', request.getHeader('host'));
+    payload = payload || '';
+    const payloadChecksum = crypto.createHash('sha256').update(payload, 'binary').digest('hex');
+    request.setHeader('host', request.getHeader('host') || '');
     request.setHeader('x-amz-date', amzDate);
     request.setHeader('x-amz-content-sha256', payloadChecksum);
-    request.setHeader('content-md5', generateContentMD5Header(request.path, payload));
+    request.setHeader('content-md5', generateContentMD5Header(request.path || '', payload));
 
     if (sessionToken) {
         request.setHeader('x-amz-security-token', sessionToken);
@@ -248,23 +249,33 @@ function generateV4Headers(
     const currentHeaders = request.getHeaders();
     Object.assign(request.headers, currentHeaders);
     const signedHeaders = Object.keys(currentHeaders)
-        .filter(headerName =>
-            headerName.startsWith('x-amz-')
-            || headerName.startsWith('x-scal-')
-            || headerName === 'content-md5'
-            || headerName === 'host',
-        ).sort().join(';');
-    const params = { request, signedHeaders, payloadChecksum,
-        credentialScope, timestamp, query: data,
-        awsService: service, proxyPath };
+        .filter(
+            headerName =>
+                headerName.startsWith('x-amz-') ||
+                headerName.startsWith('x-scal-') ||
+                headerName === 'content-md5' ||
+                headerName === 'host',
+        )
+        .sort()
+        .join(';');
+    const params = {
+        request,
+        signedHeaders,
+        payloadChecksum,
+        credentialScope,
+        timestamp,
+        query: data,
+        awsService: service,
+        proxyPath,
+    };
     const stringToSign = constructStringToSignV4(params);
-    const signingKey = vaultUtilities.calculateSigningKey(secretKeyValue,
-        region,
-        scopeDate,
-        service);
-    const signature = crypto.createHmac('sha256', signingKey)
-        .update(stringToSign as string, 'binary').digest('hex');
-    const authorizationHeader = `${algorithm} Credential=${accessKey}` +
+    const signingKey = vaultUtilities.calculateSigningKey(secretKeyValue, region, scopeDate, service);
+    const signature = crypto
+        .createHmac('sha256', signingKey)
+        .update(stringToSign as string, 'binary')
+        .digest('hex');
+    const authorizationHeader =
+        `${algorithm} Credential=${accessKey}` +
         `/${credentialScope}, SignedHeaders=${signedHeaders}, ` +
         `Signature=${signature}`;
     request.setHeader('authorization', authorizationHeader);
@@ -275,8 +286,4 @@ export const server = { extractParams, doAuth };
 export const client = { generateV4Headers, constructStringToSignV2 };
 export const inMemory = { backend: inMemoryBackend, validateAuthConfig, AuthLoader };
 export const backends = { baseBackend, chainBackend };
-export {
-    setAuthHandler as setHandler,
-    AuthInfo,
-    Vault
-};
+export { setAuthHandler as setHandler, AuthInfo, Vault };

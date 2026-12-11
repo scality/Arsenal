@@ -1,6 +1,7 @@
 import * as url from 'url';
+import { type ArsenalRequest } from '../../types/ArsenalRequest';
 
-const gcpSubresources = [
+const gcpSubresources = new Set([
     'acl',
     'billing',
     'compose',
@@ -15,9 +16,9 @@ const gcpSubresources = [
     'versioning',
     'versions',
     'websiteConfig',
-];
+]);
 
-const awsSubresources = [
+const awsSubresources = new Set([
     'acl',
     'cors',
     'delete',
@@ -37,9 +38,9 @@ const awsSubresources = [
     'replication',
     'versions',
     'website',
-];
+]);
 
-export default function getCanonicalizedResource(request: any, clientType: string) {
+export default function getCanonicalizedResource(request: ArsenalRequest, clientType: string) {
     /*
     This variable is used to determine whether to insert
     a '?' or '&'.  Once a query parameter is added to the resourceString,
@@ -47,10 +48,9 @@ export default function getCanonicalizedResource(request: any, clientType: strin
     */
     let queryChar = '?';
     // If bucket specified in hostname, add to resourceString
-    let resourceString = request.gotBucketNameFromHost ?
-        `/${request.bucketName}` : '';
+    let resourceString = request.gotBucketNameFromHost ? `/${request.bucketName}` : '';
     // Add the path to the resourceString
-    resourceString += url.parse(request.url).pathname;
+    resourceString += url.parse(request.url || '').pathname || '';
 
     /*
     If request includes a specified subresource,
@@ -61,8 +61,7 @@ export default function getCanonicalizedResource(request: any, clientType: strin
     */
 
     // Specified subresources:
-    const subresources =
-        clientType === 'GCP' ? gcpSubresources : awsSubresources;
+    const subresources = clientType === 'GCP' ? gcpSubresources : awsSubresources;
 
     /*
     If the request includes parameters in the query string,
@@ -83,13 +82,12 @@ export default function getCanonicalizedResource(request: any, clientType: strin
     // Check which specified subresources are present in query string,
     // build array with them
     const query = request.query;
-    const presentSubresources = Object.keys(query).filter(val =>
-        subresources.indexOf(val) !== -1);
+    const presentSubresources = Object.keys(query).filter(val => subresources.has(val));
     // Sort the array and add the subresources and their value (if any)
     // to the resourceString
     presentSubresources.sort();
     resourceString = presentSubresources.reduce((prev, current) => {
-        const ch = (query[current] !== '' ? '=' : '');
+        const ch = query[current] !== '' ? '=' : '';
         const ret = `${prev}${queryChar}${current}${ch}${query[current]}`;
         queryChar = '&';
         return ret;

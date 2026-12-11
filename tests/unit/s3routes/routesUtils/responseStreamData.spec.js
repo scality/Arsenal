@@ -147,6 +147,7 @@ describe('routesUtils.responseStreamData', () => {
         type: 'aws',
     };
     let httpServer;
+    let sockets = [];
     let awsClient;
 
     beforeAll(done => {
@@ -158,10 +159,19 @@ describe('routesUtils.responseStreamData', () => {
         }).listen(8888);
         httpServer.on('listening', done);
         httpServer.on('error', err => assert.ifError(err));
+        httpServer.on('connection', socket => {
+            sockets.push(socket);
+            socket.on('close', () => {
+                sockets = sockets.filter(s => s !== socket);
+            });
+        });
     });
 
-    afterAll(() => {
-        httpServer.close();
+    afterAll(async () => {
+        if (httpServer) {
+            sockets.forEach(socket => socket.destroy());
+            await new Promise(resolve => httpServer.close(resolve));
+        }
     });
 
     it('should not leak socket if client closes the connection before ' +

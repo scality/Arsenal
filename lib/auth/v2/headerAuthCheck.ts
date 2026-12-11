@@ -6,9 +6,12 @@ import checkRequestExpiry from './checkRequestExpiry';
 import algoCheck from './algoCheck';
 import { AuthV2RequestParams } from '../Vault';
 import { AuthResult } from '../auth';
+import { type ArsenalRequest } from '../../types/ArsenalRequest';
+
+const iamSecurityTokenPattern = constants.iamSecurityToken.pattern;
 
 export function check(
-    request: any,
+    request: ArsenalRequest,
     log: RequestLogger,
     data: Record<string, string>,
 ): AuthResult<AuthV2RequestParams> {
@@ -16,15 +19,13 @@ export function check(
     const headers = request.headers;
 
     const token = headers['x-amz-security-token'];
-    if (token && !constants.iamSecurityToken.pattern.test(token)) {
+    if (token && !iamSecurityTokenPattern.test(token)) {
         log.debug('invalid security token', { token });
         return { err: errors.InvalidToken };
     }
 
     // Check to make sure timestamp is within 15 minutes of current time
-    let timestamp = headers['x-amz-date'] ?
-        headers['x-amz-date'] : headers.date;
-    timestamp = Date.parse(timestamp);
+    const timestamp = Date.parse(headers['x-amz-date'] || headers.date || '');
     if (!timestamp) {
         log.debug('missing or invalid date header',
             { method: 'auth/v2/headerAuthCheck.check' });
@@ -61,8 +62,12 @@ export function check(
     log.addDefaultFields({ accessKey });
 
     const signatureFromRequest = authInfo.substring(semicolonIndex + 1).trim();
-    const stringToSign = constructStringToSign(request, data, log);
     const algo = algoCheck(signatureFromRequest.length);
+    if (algo === undefined) {
+        return { err: errors.InvalidArgument };
+    }
+
+    const stringToSign = constructStringToSign(request, data, log);
 
     log.trace('signature from request, constructed string to sign, algo for calculating signature', {
         signatureFromRequest,
@@ -70,9 +75,6 @@ export function check(
         algo,
     });
 
-    if (algo === undefined) {
-        return { err: errors.InvalidArgument };
-    }
     return {
         err: null,
         params: {

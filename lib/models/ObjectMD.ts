@@ -1,14 +1,11 @@
-import * as crypto from 'crypto';
 import * as constants from '../constants';
 import * as VersionIDUtils from '../versioning/VersionID';
 import { VersioningConstants } from '../versioning/constants';
-import ObjectMDLocation, {
-    ObjectMDLocationData,
-    Location,
-} from './ObjectMDLocation';
+import ObjectMDLocation, { ObjectMDLocationData, Location } from './ObjectMDLocation';
 import ObjectMDAmzRestore from './ObjectMDAmzRestore';
 import ObjectMDArchive from './ObjectMDArchive';
 import { ObjectMDAzureInfoMetadata } from './ObjectMDAzureInfo';
+import ObjectMDChecksum, { ChecksumAlgorithm, ChecksumType } from './ObjectMDChecksum';
 
 export type ACL = {
     Canned: string;
@@ -22,18 +19,36 @@ export type Backend = {
     site: string;
     status: string;
     dataStoreVersionId: string;
+    destination?: string;
+    role?: string;
+};
+
+/**
+ * Identifies one backend in `replicationInfo.backends`. Matches
+ * `ReplicationConfiguration.resolveBackends` dedup key.
+ */
+export type BackendKey = {
+    site: string;
+    destination?: string;
+    role?: string;
 };
 
 export type ReplicationInfo = {
     status: string;
     backends: Backend[];
     content: string[];
-    destination: string;
-    storageClass: string;
-    role: string;
-    storageType: string;
-    dataStoreVersionId: string;
+    /** @deprecated in favor of per-backend destination for multi-destination CRR. */
+    destination?: string;
+    /** @deprecated in favor of per-backend storageClass for multi-destination CRR. */
+    storageClass?: string;
+    /** @deprecated in favor of per-backend role for multi-destination CRR. */
+    role?: string;
+    /** @deprecated in favor of per-backend storageType for multi-destination CRR. */
+    storageType?: string;
+    /** @deprecated in favor of per-backend dataStoreVersionId for multi-destination. */
+    dataStoreVersionId?: string;
     isNFS?: boolean;
+    isReplica?: boolean;
 };
 
 export type ObjectMDTag = {
@@ -88,6 +103,10 @@ export type ObjectMDData = {
     replicationInfo: ReplicationInfo;
     dataStoreName: string;
     originOp: string;
+    traceContext?: {
+        traceparent: string;
+        tracestate?: string;
+    };
     microVersionId?: string;
     // Deletion flag
     // Used for keeping object metadata in the oplog event
@@ -102,6 +121,7 @@ export type ObjectMDData = {
     // This is the canonical Id for the bucket owner.
     // This is only set when it differs from `owner-id`.
     bucketOwnerId?: string;
+    checksum?: ObjectMDChecksum;
 };
 
 /**
@@ -191,7 +211,7 @@ export default class ObjectMD {
             'cache-control': '',
             'content-disposition': '',
             'content-encoding': '',
-            'expires': '',
+            expires: '',
             'content-length': 0,
             'content-type': '',
             'content-md5': '',
@@ -210,41 +230,42 @@ export default class ObjectMD {
             'x-amz-server-side-encryption-customer-algorithm': '',
             'x-amz-website-redirect-location': '',
             'x-amz-scal-transition-in-progress': undefined,
-            'acl': {
+            acl: {
                 Canned: 'private',
                 FULL_CONTROL: [],
                 WRITE_ACP: [],
                 READ: [],
                 READ_ACP: [],
             },
-            'key': '',
-            'location': null,
-            'azureInfo': undefined,
+            key: '',
+            location: null,
+            azureInfo: undefined,
             // versionId, isNull, nullVersionId and isDeleteMarker
             // should be undefined when not set explicitly
-            'isNull': undefined,
-            'isNull2': undefined,
-            'nullVersionId': undefined,
-            'nullUploadId': undefined,
-            'isDeleteMarker': undefined,
-            'versionId': undefined,
-            'uploadId': undefined,
-            'tags': {},
-            'replicationInfo': {
+            isNull: undefined,
+            isNull2: undefined,
+            nullVersionId: undefined,
+            nullUploadId: undefined,
+            isDeleteMarker: undefined,
+            versionId: undefined,
+            uploadId: undefined,
+            tags: {},
+            replicationInfo: {
                 status: '',
                 backends: [],
                 content: [],
-                destination: '',
-                storageClass: '',
-                role: '',
-                storageType: '',
-                dataStoreVersionId: '',
+                destination: undefined,
+                storageClass: undefined,
+                role: undefined,
+                storageType: undefined,
+                dataStoreVersionId: undefined,
                 isNFS: undefined,
+                isReplica: undefined,
             },
-            'dataStoreName': '',
-            'originOp': '',
-            'deleted': undefined,
-            'isPHD': undefined,
+            dataStoreName: '',
+            originOp: '',
+            deleted: undefined,
+            isPHD: undefined,
         };
     }
 
@@ -254,8 +275,11 @@ export default class ObjectMD {
         // copies. Since performance is a concern, we want to avoid
         // the JSON.parse(JSON.stringify()) method.
 
+        const { replicationInfo } = this._data;
         Object.assign(this._data, objMd._data);
-        Object.assign(this._data.replicationInfo, objMd._data.replicationInfo);
+        this._data.replicationInfo = Object.assign(replicationInfo, objMd._data.replicationInfo, {
+            backends: objMd._data.replicationInfo.backends?.map(backend => ({ ...backend })),
+        });
     }
 
     _updateFromParsedJSON(objMd: object) {
@@ -274,6 +298,10 @@ export default class ObjectMD {
         if (typeof this._data.location === 'string') {
             // @ts-ignore
             this.setLocation([{ key: this._data.location }]);
+        }
+        if (this._data.checksum && !(this._data.checksum instanceof ObjectMDChecksum)) {
+            const { checksumAlgorithm, checksumValue, checksumType } = this._data.checksum;
+            this._data.checksum = new ObjectMDChecksum(checksumAlgorithm, checksumValue, checksumType);
         }
     }
 
@@ -478,6 +506,42 @@ export default class ObjectMD {
     }
 
     /**
+     * Set checksum
+     *
+     * @param checksum - ObjectMDChecksum instance
+     * @return itself
+     */
+    setChecksum(
+        checksum:
+            | ObjectMDChecksum
+            | {
+                  checksumAlgorithm: ChecksumAlgorithm;
+                  checksumValue: string;
+                  checksumType: ChecksumType;
+              },
+    ) {
+        if (checksum instanceof ObjectMDChecksum) {
+            this._data.checksum = checksum;
+        } else if (ObjectMDChecksum.isValid(checksum) === null) {
+            this._data.checksum = new ObjectMDChecksum(
+                checksum.checksumAlgorithm,
+                checksum.checksumValue,
+                checksum.checksumType,
+            );
+        } else {
+            throw new Error('checksum must be of type ObjectMDChecksum.');
+        }
+        return this;
+    }
+
+    /**
+     * Returns checksum as an ObjectMDChecksum instance, or null if not set.
+     */
+    getChecksum(): ObjectMDChecksum | null {
+        return this._data.checksum ?? null;
+    }
+
+    /**
      * Set content-language
      *
      * @param contentLanguage - content-language
@@ -668,9 +732,9 @@ export default class ObjectMD {
      * @param transitionTime - Date when the transition started
      * @return itself
      */
-    setTransitionInProgress(inProgress: false): this
-    setTransitionInProgress(inProgress: true, transitionTime: Date|string|number): this
-    setTransitionInProgress(inProgress: boolean, transitionTime?: Date|string|number) {
+    setTransitionInProgress(inProgress: false): this;
+    setTransitionInProgress(inProgress: true, transitionTime: Date | string | number): this;
+    setTransitionInProgress(inProgress: boolean, transitionTime?: Date | string | number) {
         this._data['x-amz-scal-transition-in-progress'] = inProgress;
         if (!inProgress || !transitionTime) {
             delete this._data['x-amz-scal-transition-time'];
@@ -1049,39 +1113,8 @@ export default class ObjectMD {
      * @param replicationInfo - replication information object
      * @return itself
      */
-    setReplicationInfo(replicationInfo: {
-        status: string;
-        backends: Backend[];
-        content: string[];
-        destination: string;
-        storageClass?: string;
-        role: string;
-        storageType?: string;
-        dataStoreVersionId?: string;
-        isNFS?: boolean;
-    }) {
-        const {
-            status,
-            backends,
-            content,
-            destination,
-            storageClass,
-            role,
-            storageType,
-            dataStoreVersionId,
-            isNFS,
-        } = replicationInfo;
-        this._data.replicationInfo = {
-            status,
-            backends,
-            content,
-            destination,
-            storageClass: storageClass || '',
-            role,
-            storageType: storageType || '',
-            dataStoreVersionId: dataStoreVersionId || '',
-            isNFS,
-        };
+    setReplicationInfo(replicationInfo: ReplicationInfo) {
+        this._data.replicationInfo = { ...replicationInfo };
         return this;
     }
 
@@ -1117,49 +1150,68 @@ export default class ObjectMD {
         return !!this._data.replicationInfo.isNFS;
     }
 
-    setReplicationSiteStatus(site: string, status: string) {
-        const backend = this._data.replicationInfo.backends.find(
-            o => o.site === site
+    /**
+     * With just `{ site }`, returns the first match. With
+     * `{ site, destination, role }`, uniquely identifies one backend
+     * among multiple sharing a site.
+     */
+    _findBackend(key: BackendKey): Backend | undefined {
+        return this._data.replicationInfo.backends.find(
+            b =>
+                b.site === key.site &&
+                (key.destination === undefined || b.destination === key.destination) &&
+                (key.role === undefined || b.role === key.role),
         );
+    }
+
+    setReplicationSiteStatus(key: BackendKey, status: string) {
+        const backend = this._findBackend(key);
         if (backend) {
             backend.status = status;
         }
         return this;
     }
 
-    getReplicationSiteStatus(site: string) {
-        const backend = this._data.replicationInfo.backends.find(
-            o => o.site === site
-        );
-        if (backend) {
-            return backend.status;
-        }
-        return undefined;
+    /**
+     * Mark this object as the result of a replication write (replica),
+     * as opposed to a write originating from a user request.
+     *
+     * @param isReplica - true if this object was written by replication
+     * @return itself
+     */
+    setReplicationIsReplica(isReplica: boolean) {
+        this._data.replicationInfo.isReplica = isReplica;
+        return this;
     }
 
+    /**
+     * Get whether this object was written by replication (replica).
+     * @return true if this object is a replica
+     */
+    getReplicationIsReplica(): boolean {
+        return this._data.replicationInfo.isReplica === true || this._data.replicationInfo.status === 'REPLICA';
+    }
+
+    getReplicationSiteStatus(key: BackendKey): string | undefined {
+        return this._findBackend(key)?.status;
+    }
+
+    /** @deprecated in favor of per-backend dataStoreVersionId for multi-destination CRR. */
     setReplicationDataStoreVersionId(versionId: string) {
         this._data.replicationInfo.dataStoreVersionId = versionId;
         return this;
     }
 
-    setReplicationSiteDataStoreVersionId(site: string, versionId: string) {
-        const backend = this._data.replicationInfo.backends.find(
-            o => o.site === site
-        );
+    setReplicationSiteDataStoreVersionId(key: BackendKey, versionId: string) {
+        const backend = this._findBackend(key);
         if (backend) {
             backend.dataStoreVersionId = versionId;
         }
         return this;
     }
 
-    getReplicationSiteDataStoreVersionId(site: string) {
-        const backend = this._data.replicationInfo.backends.find(
-            o => o.site === site
-        );
-        if (backend) {
-            return backend.dataStoreVersionId;
-        }
-        return undefined;
+    getReplicationSiteDataStoreVersionId(key: BackendKey): string | undefined {
+        return this._findBackend(key)?.dataStoreVersionId;
     }
 
     setReplicationBackends(backends: Backend[]) {
@@ -1167,28 +1219,10 @@ export default class ObjectMD {
         return this;
     }
 
-    setReplicationStorageType(storageType: string) {
-        this._data.replicationInfo.storageType = storageType;
-        return this;
-    }
-
-    setReplicationStorageClass(storageClass: string) {
-        this._data.replicationInfo.storageClass = storageClass;
-        return this;
-    }
-
-    setReplicationTargetBucket(destination: string) {
-        this._data.replicationInfo.destination = destination;
-        return this;
-    }
-
+    /** @deprecated in favor of per-backend role for multi-destination CRR. */
     setReplicationRoles(role: string) {
         this._data.replicationInfo.role = role;
         return this;
-    }
-
-    getReplicationDataStoreVersionId() {
-        return this._data.replicationInfo.dataStoreVersionId;
     }
 
     getReplicationStatus() {
@@ -1203,20 +1237,57 @@ export default class ObjectMD {
         return this._data.replicationInfo.content;
     }
 
-    getReplicationRoles() {
-        return this._data.replicationInfo.role;
+    /**
+     * Composes `<source-role>,<per-backend-role>` for the given backend,
+     * or falls back to the top-level role string when the backend
+     * has no role of its own. With no backend `key`, returns the top-level
+     * value untouched.
+     *
+     * @example
+     * // replicationInfo: {
+     * //   role: 'arn:aws:iam::src:role/src-role,arn:aws:iam::dst:role/top-dst-role',
+     * //   backends: [{ site: 'us-east', role: 'arn:aws:iam::dst:role/per-backend-role' }],
+     * // }
+     * md.getReplicationRoles();
+     * // => 'arn:aws:iam::src:role/src-role,arn:aws:iam::dst:role/top-dst-role'
+     * md.getReplicationRoles({ site: 'us-east' });
+     * // => 'arn:aws:iam::src:role/src-role,arn:aws:iam::dst:role/per-backend-role'
+     */
+    getReplicationRoles(key?: BackendKey): string | undefined {
+        const top = this._data.replicationInfo.role;
+        if (key !== undefined && top) {
+            const backend = this._findBackend(key);
+            if (backend?.role) {
+                return `${top.split(',')[0]},${backend.role}`;
+            }
+        }
+        return top;
     }
 
+    /** @deprecated in favor of per-backend storageType for multi-destination CRR. */
     getReplicationStorageType() {
         return this._data.replicationInfo.storageType;
     }
 
+    /** @deprecated in favor of per-backend storageClass for multi-destination CRR. */
     getReplicationStorageClass() {
         return this._data.replicationInfo.storageClass;
     }
 
-    getReplicationTargetBucket() {
-        const destBucketArn = this._data.replicationInfo.destination;
+    /**
+     * Return the destination bucket name (not ARN) for replication.
+     * With a backend `key`, returns the per-backend destination if set,
+     * otherwise falls back to the top-level value (legacy entries).
+     * With no backend `key`, returns the top-level value untouched.
+     */
+    getReplicationTargetBucket(key?: BackendKey): string {
+        if (key !== undefined) {
+            const backend = this._findBackend(key);
+            if (backend?.destination) {
+                return backend.destination.split(':').slice(-1)[0];
+            }
+        }
+        const destBucketArn = this._data.replicationInfo.destination ?? '';
         return destBucketArn.split(':').slice(-1)[0];
     }
 
@@ -1301,35 +1372,28 @@ export default class ObjectMD {
     }
 
     /**
-     * Create or update the microVersionId field
+     * Update the microVersionId
      *
-     * This field can be used to force an update in MongoDB. This can
-     * be needed in the following cases:
+     * This field can be used to force an update in MongoDB when no other
+     * metadata field changes, to detect a change for CRR,
+     * and to manage conflicts during concurrent updates using conditions on this field.
      *
-     * - in case no other metadata field changes
-     *
-     * - to detect a change when fields change but object version does
-     *   not change e.g. when ingesting a putObjectTagging coming from
-     *   S3C to Zenko
-     *
-     * - to manage conflicts during concurrent updates, using
-     *   conditions on the microVersionId field.
-     *
-     * It's a field of 16 hexadecimal characters randomly generated
-     *
+     * @param instanceId - instance identifier (e.g. config.instanceId)
+     * @param replicationGroupId - replication group ID (e.g. config.replicationGroupId)
      * @return itself
      */
-    updateMicroVersionId() {
-        this._data.microVersionId = crypto.randomBytes(8).toString('hex');
+    updateMicroVersionId(instanceId: string, replicationGroupId: string) {
+        this._data.microVersionId = VersionIDUtils.generateVersionId(instanceId, replicationGroupId);
+        return this;
     }
 
     /**
-     * Get the microVersionId field, or null if not set
+     * Get the microVersionId field, or undefined if not set
      *
-     * @return the microVersionId field if exists, or {null} if it does not exist
+     * @return the microVersionId field if set, or undefined if not
      */
     getMicroVersionId() {
-        return this._data.microVersionId || null;
+        return this._data.microVersionId || undefined;
     }
 
     /**
@@ -1472,37 +1536,37 @@ export default class ObjectMD {
     }
 
     /**
-    * Set deleted flag
-    * @param {Boolean} value deleted object
-    * @return {ObjectMD}
-    */
+     * Set deleted flag
+     * @param {Boolean} value deleted object
+     * @return {ObjectMD}
+     */
     setDeleted(value) {
         this._data.deleted = value;
         return this;
     }
 
     /**
-    * Get deleted flag
-    * @return {Boolean}
-    */
+     * Get deleted flag
+     * @return {Boolean}
+     */
     getDeleted() {
         return !!this._data.deleted;
     }
 
     /**
-    * Set isPHD flag
-    * @param {Boolean} value isPHD value
-    * @return {ObjectMD}
-    */
+     * Set isPHD flag
+     * @param {Boolean} value isPHD value
+     * @return {ObjectMD}
+     */
     setIsPHD(value) {
         this._data.isPHD = value;
         return this;
     }
 
     /**
-    * Get isPHD flag
-    * @return {Boolean}
-    */
+     * Get isPHD flag
+     * @return {Boolean}
+     */
     getIsPHD() {
         return !!this._data.isPHD;
     }

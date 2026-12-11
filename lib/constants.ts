@@ -9,6 +9,14 @@ export const vaultGeneratedIamSecurityTokenSizeMax = 8192;
 // Base-64
 export const vaultGeneratedIamSecurityTokenPattern = /^[A-Za-z0-9/+=]*$/;
 
+// 15 minutes in seconds for request expiry
+export const requestExpirySeconds = 900;
+export const fifteenMinutesInMilliseconds = 900_000;
+
+export const authChecksumUnsignedPayload = 'UNSIGNED-PAYLOAD';
+
+export const maxRequestUidsLength = 128;
+
 // info about the iam security token
 export const iamSecurityToken = {
     min: vaultGeneratedIamSecurityTokenSizeMin,
@@ -99,8 +107,7 @@ export const zenkoSeparator = ':';
 export const externalBackends = { aws_s3: true, azure: true, gcp: true, pfs: true };
 export const replicationBackends = { aws_s3: true, azure: true, gcp: true };
 // hex digest of sha256 hash of empty string:
-export const emptyStringHash = crypto.createHash('sha256')
-    .update('', 'binary').digest('hex');
+export const emptyStringHash = crypto.createHash('sha256').update('', 'binary').digest('hex');
 export const mpuMDStoredExternallyBackend = { aws_s3: true, gcp: true };
 // AWS sets a minimum size limit for parts except for the last part.
 // http://docs.aws.amazon.com/AmazonS3/latest/API/mpUploadComplete.html
@@ -114,6 +121,8 @@ export const legacyLocations = ['sproxyd', 'legacy'];
 // for external backends, don't call unless at least 1 minute
 // (60,000 milliseconds) since last call
 export const externalBackendHealthCheckInterval = 60000;
+// bound each healthcheck probe so an unreachable endpoint can't hang startup
+export const externalBackendHealthCheckTimeout = 5000;
 // some of the available data backends  (if called directly rather
 // than through the multiple backend gateway) need a key provided
 // as a string as first parameter of the get/delete methods.
@@ -164,8 +173,9 @@ export const notificationArnPrefix = 'arn:scality:bucketnotif';
 export const httpServerKeepAliveTimeout = 60000;
 export const httpClientFreeSocketTimeout = 55000;
 // Maximum number of buckets to cache (bucket metadata)
-export const maxCachedBuckets = process.env.METADATA_MAX_CACHED_BUCKETS ?
-    Number(process.env.METADATA_MAX_CACHED_BUCKETS) : 1000;
+export const maxCachedBuckets = process.env.METADATA_MAX_CACHED_BUCKETS
+    ? Number(process.env.METADATA_MAX_CACHED_BUCKETS)
+    : 1000;
 
 export const validRestoreObjectTiers = new Set(['Expedited', 'Standard', 'Bulk']);
 export const maxBatchingConcurrentOperations = 5;

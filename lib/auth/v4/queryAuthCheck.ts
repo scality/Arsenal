@@ -7,6 +7,7 @@ import { validateCredentials, extractQueryParams } from './validateInputs';
 import { areSignedHeadersComplete } from './validateInputs';
 import { AuthV4RequestParams } from '../Vault';
 import { AuthResult } from '../auth';
+import { type ArsenalRequest } from '../../types/ArsenalRequest';
 
 /**
  * V4 query auth check
@@ -15,7 +16,7 @@ import { AuthResult } from '../auth';
  * @param data - Contain authentification params (GET or POST data)
  */
 export function check(
-    request: any,
+    request: ArsenalRequest,
     log: RequestLogger,
     data: Record<string, string>,
 ): AuthResult<AuthV4RequestParams> {
@@ -81,19 +82,17 @@ export function check(
     const queryWithoutSignature = Object.assign({}, data);
     delete queryWithoutSignature['X-Amz-Signature'];
 
-    // For query auth, instead of a
-    // checksum of the contents, the
-    // string 'UNSIGNED-PAYLOAD' should be
-    // added to the canonicalRequest in
-    // building string to sign
-    const payloadChecksum = 'UNSIGNED-PAYLOAD';
-
     const stringToSign = constructStringToSign({
         log,
         request,
         query: queryWithoutSignature,
         signedHeaders,
-        payloadChecksum,
+        // For query auth, instead of a
+        // checksum of the contents, the
+        // string 'UNSIGNED-PAYLOAD' should be
+        // added to the canonicalRequest in
+        // building string to sign
+        payloadChecksum: constants.authChecksumUnsignedPayload,
         timestamp,
         credentialScope:
             `${scopeDate}/${region}/${service}/${requestType}`,

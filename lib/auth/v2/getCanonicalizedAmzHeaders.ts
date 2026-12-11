@@ -1,15 +1,22 @@
-export default function getCanonicalizedAmzHeaders(headers: Headers, clientType: string) {
+import type { ArsenalRequestHeaders } from '../../types/ArsenalRequest';
+import { normalizeHeaderValue } from '../../utils/normalizeHeaders';
+
+export default function getCanonicalizedAmzHeaders(headers: ArsenalRequestHeaders, clientType: string) {
     /*
     Iterate through headers and pull any headers that are x-amz headers.
     Need to include 'x-amz-date' here even though AWS docs
     ambiguous on this.
     */
     const filterFn = clientType === 'GCP' ?
-        (val: string) => val.substr(0, 7) === 'x-goog-' :
-        (val: string) => val.substr(0, 6) === 'x-amz-';
+        (val: string) => val.startsWith('x-goog-') :
+        (val: string) => val.startsWith('x-amz-');
     const amzHeaders = Object.keys(headers)
         .filter(filterFn)
-        .map(val => [val.trim(), headers[val].trim()]);
+        .map(val => {
+            const headerValue = headers[val];
+            const stringValue = normalizeHeaderValue(headerValue);
+            return [val.trim(), stringValue.trim()];
+        });
     /*
     AWS docs state that duplicate headers should be combined
     in the same header with values concatenated with
