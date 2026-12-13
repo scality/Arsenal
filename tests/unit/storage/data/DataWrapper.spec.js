@@ -508,18 +508,19 @@ describe('DataWrapper', () => {
     });
 
     describe('MPU Operations', () => {
-        it('should initiate MPU', done => {
+        it.each([undefined, 'fr, en'])('should initiate MPU with Content-Language %s', (contentLanguage, done) => {
             mockClient.createMPU.callsFake(
-                (key, headers, bucket, redirect, loc, contentType, cache, disp, enc, tag, log, cb) =>
+                (key, headers, bucket, redirect, loc, contentType, cache, disp, enc, lang, tag, log, cb) =>
                     process.nextTick(() => cb(null, { uploadId: 'test-id' })),
             );
             dataWrapper.initiateMPU(
-                { objectKey: 'key', bucketName: 'bucket', locConstraint: 'test' },
+                { objectKey: 'key', bucketName: 'bucket', locConstraint: 'test', contentLanguage },
                 null,
                 log,
                 (err, result) => {
                     assert.strictEqual(err, null);
                     assert.deepStrictEqual(result, { uploadId: 'test-id' });
+                    assert.strictEqual(mockClient.createMPU.firstCall.args[9], contentLanguage);
                     done();
                 },
             );
