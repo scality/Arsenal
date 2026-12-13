@@ -2388,6 +2388,62 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                     .catch(done);
             });
 
+            it('should fall back to the latest version when it is a delete marker', done => {
+                const dm = { ...makeObjectMD(objName), isDeleteMarker: true };
+                client.putObject(bucketName, objName, dm, versionParams, logger, (err, res) => {
+                    assert.ifError(err);
+                    const dmVersionId = JSON.parse(res).versionId;
+                    client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
+                        assert.ifError(err);
+                        assert.strictEqual(res.obj.versionId, dmVersionId);
+                        assert.strictEqual(res.obj.isDeleteMarker, true);
+                        done();
+                    });
+                });
+            });
+
+            [
+                ['not look up', 'never configured', null, 0],
+                ['look up', 'suspended', { Status: 'Suspended' }, 1],
+            ].forEach(([verb, state, versioningConfiguration, lookups]) => {
+                it(`should ${verb} the latest version of a missing object when versioning is ${state}`, done => {
+                    collection.db
+                        .collection('__metastore')
+                        .updateOne(
+                            { _id: bucketName },
+                            { $set: { 'value.versioningConfiguration': versioningConfiguration } },
+                        )
+                        .then(() => {
+                            const getLatestVersion = sandbox.spy(client, 'getLatestVersion');
+                            client.getBucketAndObject(bucketName, 'non-existent-object', {}, logger, (err, res) => {
+                                assert.ifError(err);
+                                assert.strictEqual(res.bucket.getName(), bucketName);
+                                assert.strictEqual(res.obj, undefined);
+                                assert.strictEqual(getLatestVersion.callCount, lookups);
+                                done();
+                            });
+                        })
+                        .catch(done);
+                });
+            });
+
+            it('should still resolve a PHD master when versioning was never configured', done => {
+                Promise.all([
+                    collection.db
+                        .collection('__metastore')
+                        .updateOne({ _id: bucketName }, { $set: { 'value.versioningConfiguration': null } }),
+                    collection.updateOne({ _id: formatMasterKey(objName, vFormat) }, { $set: { 'value.isPHD': true } }),
+                ])
+                    .then(() =>
+                        client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
+                            assert.ifError(err);
+                            assert.strictEqual(res.obj.versionId, versionId2);
+                            done();
+                        }),
+                    )
+                    .catch(done);
+            });
+
             it('should join on the _id index', async () => {
                 const aggregate = sandbox.spy(Collection.prototype, 'aggregate');
                 await promisify(client.getBucketAndObject).bind(client)(bucketName, objName, {}, logger);

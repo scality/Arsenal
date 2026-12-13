@@ -910,6 +910,12 @@ class MongoClientInterface {
                     if (!objDoc && params?.versionId) {
                         return cb(null, { bucket });
                     }
+                    // Versioning, once configured, can only be suspended, not removed: a
+                    // bucket without a configuration has never held a version behind a
+                    // missing master, so there is nothing to look up.
+                    if (!objDoc && !doc.value.versioningConfiguration) {
+                        return cb(null, { bucket });
+                    }
                     // No master found: the object either does not exist, or its
                     // last version is a delete marker. A PHD master needs to be
                     // resolved as well, both require a separate lookup.
