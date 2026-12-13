@@ -592,6 +592,29 @@ describe('GcpService helper behavior', () => {
         });
     });
 
+    it('createMultipartUpload should store content headers on the init object', done => {
+        const putSpy = jest.spyOn(client, 'putObject').mockImplementation((params, cb) => cb(null, {}));
+        client.createMultipartUpload(
+            {
+                Bucket: 'unit-bucket',
+                Key: 'mpu-key',
+                Metadata: {},
+                ContentType: 'text/plain',
+                ContentEncoding: 'gzip',
+                ContentLanguage: 'fr, en',
+            },
+            (err, res) => {
+                assert.ifError(err);
+                assert(res.UploadId);
+                const params = putSpy.mock.calls[0][0];
+                assert.strictEqual(params.ContentType, 'text/plain');
+                assert.strictEqual(params.ContentEncoding, 'gzip');
+                assert.strictEqual(params.ContentLanguage, 'fr, en');
+                done();
+            },
+        );
+    });
+
     it('uploadPart should reject invalid part number', done => {
         client.uploadPart(
             {

@@ -6,6 +6,7 @@ const { promisify } = require('util');
 const AwsClient = require('../../../../../lib/storage/data/external/AwsClient');
 const GcpClient = require('../../../../../lib/storage/data/external/GcpClient');
 const AzureClient = require('../../../../../lib/storage/data/external/AzureClient');
+const MultipleBackendGateway = require('../../../../../lib/storage/data/MultipleBackendGateway');
 const DummyService = require('../DummyService');
 const { DummyRequestLogger } = require('../../../helpers');
 const BucketInfo = require('../../../../../lib/models/BucketInfo').default;
@@ -360,6 +361,61 @@ describe('external backend clients', () => {
             });
 
             if (backend.config.type === 'aws') {
+                [undefined, 'fr, en', ''].forEach(contentLanguage => {
+                    [false, true].forEach(streamed => {
+                        it(`${backend.name} put() should forward Content-Language ${contentLanguage} (streamed: ${
+                            streamed
+                        })`, async () => {
+                            const client = new AwsClient({
+                                ...backend.config,
+                                s3Params: { region: 'us-east-1' },
+                            });
+                            const sendStub = sandbox.stub(client._client, 'send').resolves({
+                                VersionId: 'version-id',
+                                ETag: '"etag"',
+                            });
+                            await promisify(client.put.bind(client))(
+                                streamed ? stream.Readable.from(['data']) : null,
+                                streamed ? 4 : 0,
+                                {
+                                    bucketName: 'bucket',
+                                    objectKey: 'key',
+                                    metaHeaders: {},
+                                    contentLanguage,
+                                },
+                                null,
+                            );
+                            const { input } = sendStub.firstCall.args[0];
+                            assert.strictEqual(input.ContentLanguage, contentLanguage);
+                        });
+                    });
+
+                    it(`${backend.name} createMPU() should forward Content-Language ${contentLanguage}`, async () => {
+                        const gateway = Object.create(MultipleBackendGateway.prototype);
+                        gateway.clients = { aws: testClient };
+                        const sendStub = sandbox.stub(testClient._client, 'send').resolves({ UploadId: 'upload-id' });
+                        const result = await promisify(gateway.createMPU.bind(gateway))(
+                            'key',
+                            {},
+                            'bucket',
+                            undefined,
+                            'aws',
+                            'text/plain',
+                            'max-age=3600',
+                            'attachment',
+                            'gzip',
+                            contentLanguage,
+                            'key=value',
+                            log,
+                        );
+                        assert.strictEqual(result.UploadId, 'upload-id');
+                        const { input } = sendStub.firstCall.args[0];
+                        assert.strictEqual(input.ContentLanguage, contentLanguage);
+                        assert.strictEqual(input.ContentEncoding, 'gzip');
+                        assert.strictEqual(input.Tagging, 'key=value');
+                    });
+                });
+
                 it(`${backend.name} listParts() should map result parts`, async () => {
                     const key = 'externalBackendTestKey';
                     const bucketName = 'externalBackendTestBucket';
@@ -450,6 +506,7 @@ describe('external backend clients', () => {
                     'max-age=3600',
                     'attachment',
                     'gzip',
+                    undefined,
                     'k1=v1&k2=v2',
                     log,
                 ];
@@ -482,6 +539,28 @@ describe('external backend clients', () => {
                     assert.strictEqual(capturedParams.Tagging, 'k1=v1&k2=v2');
                 }
             });
+
+            if (backend.config.type === 'gcp') {
+                it(`${backend.name} createMPU() should forward Content-Language`, async () => {
+                    const createSpy = sandbox.spy(testClient._client, 'createMultipartUpload');
+                    await createMPUAsync(
+                        'externalBackendTestKey',
+                        {},
+                        'externalBackendTestBucket',
+                        undefined,
+                        'text/plain',
+                        'max-age=3600',
+                        'attachment',
+                        'gzip',
+                        'fr, en',
+                        'k1=v1',
+                        log,
+                    );
+                    const capturedParams = createSpy.firstCall.args[0];
+                    assert.strictEqual(capturedParams.ContentLanguage, 'fr, en');
+                    assert.strictEqual(capturedParams.Tagging, 'k1=v1');
+                });
+            }
         }
     });
 });
