@@ -481,6 +481,28 @@ describe('external backend clients', () => {
                     assert.strictEqual(capturedParams.Tagging, 'k1=v1&k2=v2');
                 }
             });
+
+            if (backend.config.type === 'gcp') {
+                it(`${backend.name} createMPU() should forward Content-Language`, async () => {
+                    const createSpy = sandbox.spy(testClient._client, 'createMultipartUpload');
+                    await createMPUAsync(
+                        'externalBackendTestKey',
+                        {},
+                        'externalBackendTestBucket',
+                        undefined,
+                        'text/plain',
+                        'max-age=3600',
+                        'attachment',
+                        'gzip',
+                        'fr, en',
+                        'k1=v1',
+                        log,
+                    );
+                    const capturedParams = createSpy.firstCall.args[0];
+                    assert.strictEqual(capturedParams.ContentLanguage, 'fr, en');
+                    assert.strictEqual(capturedParams.Tagging, 'k1=v1');
+                });
+            }
         }
     });
 });
