@@ -136,3 +136,24 @@ describe('MongoClientInterface:getObjectNoVer', () => {
         });
     });
 });
+
+describe('MongoClientInterface:getLatestVersion', () => {
+    const client = new MongoClientInterface({});
+
+    // the handlers are taken from the read itself, so that a throw from cb
+    // can be watched without an unhandled rejection
+    it('should not call back again when the callback throws', () => {
+        let handlers;
+        const read = {
+            then: (...args) => {
+                handlers = args;
+            },
+        };
+        const c = { find: () => ({ sort: () => ({ limit: () => ({ toArray: () => read }) }) }) };
+        const cb = sinon.stub().throws(new Error('caller failure'));
+        client.getLatestVersion(c, 'k', 'v0', logger, cb);
+        assert.throws(() => handlers[0]([{ value: { key: 'k' } }]), /caller failure/);
+        assert.strictEqual(cb.callCount, 1);
+        assert.ifError(cb.firstCall.args[0]);
+    });
+});

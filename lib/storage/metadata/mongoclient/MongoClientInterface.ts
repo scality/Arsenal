@@ -2193,17 +2193,27 @@ class MongoClientInterface {
             })
             .limit(1)
             .toArray()
-            .then(keys => {
-                if (keys.length === 0) {
-                    return cb(errors.NoSuchKey);
-                }
-                MongoUtils.unserialize(keys[0].value);
-                return cb(null, keys[0].value);
-            })
-            .catch(err => {
-                log.error('getLatestVersion: error getting latest version', { error: err.message });
-                return cb(errors.InternalError);
-            });
+            .then(
+                keys => {
+                    if (keys.length === 0) {
+                        return cb(errors.NoSuchKey);
+                    }
+                    try {
+                        MongoUtils.unserialize(keys[0].value);
+                    } catch (err) {
+                        log.error('getLatestVersion: error reading latest version', {
+                            error: (err as Error).message,
+                        });
+                        return cb(errors.InternalError);
+                    }
+                    return cb(null, keys[0].value);
+                },
+                // apart from the read, so that a throw from cb cannot call it again
+                err => {
+                    log.error('getLatestVersion: error getting latest version', { error: err.message });
+                    return cb(errors.InternalError);
+                },
+            );
     }
 
     /**
