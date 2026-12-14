@@ -560,17 +560,20 @@ function getListingKey(key, vFormat) {
         // it belongs, or at the end of the listing. The tests below cover that end-of-listing
         // path for orphan delete markers (ARSN-666 / S3C-11512).
         it('should return a single null-version orphan delete marker', () => {
-            const delimiter = new DelimiterOrphanDeleteMarker({ }, fakeLogger, v);
+            const delimiter = new DelimiterOrphanDeleteMarker({}, fakeLogger, v);
 
             const masterKey = 'key';
             const nullKey = `${masterKey}${VID_SEP}`;
             const date = '1970-01-01T00:00:00.001Z';
             const value = `{"versionId":"version1","isNull":true,"last-modified":"${date}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(nullKey, v),
-                value,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(nullKey, v),
+                    value,
+                }),
+                FILTER_ACCEPT,
+            );
 
             const expectedResult = {
                 Contents: [
@@ -586,7 +589,7 @@ function getListingKey(key, vFormat) {
         });
 
         it('should return all null-version orphan delete markers, including the last one', () => {
-            const delimiter = new DelimiterOrphanDeleteMarker({ }, fakeLogger, v);
+            const delimiter = new DelimiterOrphanDeleteMarker({}, fakeLogger, v);
 
             const date = '1970-01-01T00:00:00.001Z';
             const entries = ['key1', 'key2', 'key3'].map((masterKey, i) => ({
@@ -595,10 +598,13 @@ function getListingKey(key, vFormat) {
             }));
 
             entries.forEach(({ masterKey, value }) => {
-                assert.strictEqual(delimiter.filter({
-                    key: getListingKey(`${masterKey}${VID_SEP}`, v),
-                    value,
-                }), FILTER_ACCEPT);
+                assert.strictEqual(
+                    delimiter.filter({
+                        key: getListingKey(`${masterKey}${VID_SEP}`, v),
+                        value,
+                    }),
+                    FILTER_ACCEPT,
+                );
             });
 
             const expectedResult = {
@@ -617,18 +623,24 @@ function getListingKey(key, vFormat) {
             const masterKey1 = 'key1';
             const value1 = `{"versionId":"version1","isNull":true,"last-modified":"${date}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(`${masterKey1}${VID_SEP}`, v),
-                value: value1,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(`${masterKey1}${VID_SEP}`, v),
+                    value: value1,
+                }),
+                FILTER_ACCEPT,
+            );
 
             const masterKey2 = 'key2';
             const value2 = `{"versionId":"version2","isNull":true,"last-modified":"${date}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(`${masterKey2}${VID_SEP}`, v),
-                value: value2,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(`${masterKey2}${VID_SEP}`, v),
+                    value: value2,
+                }),
+                FILTER_ACCEPT,
+            );
 
             // key2 must be left for the next listing, which starts after NextMarker
             const expectedResult = {
@@ -646,7 +658,7 @@ function getListingKey(key, vFormat) {
         });
 
         it('should not return the last delete marker as an orphan when its key has an older null version', () => {
-            const delimiter = new DelimiterOrphanDeleteMarker({ }, fakeLogger, v);
+            const delimiter = new DelimiterOrphanDeleteMarker({}, fakeLogger, v);
 
             const masterKey = 'key';
 
@@ -655,10 +667,13 @@ function getListingKey(key, vFormat) {
             const date1 = '1970-01-01T00:00:00.001Z';
             const value1 = `{"versionId":"version2","isNull":true,"last-modified":"${date1}"}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(nullKey, v),
-                value: value1,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(nullKey, v),
+                    value: value1,
+                }),
+                FILTER_ACCEPT,
+            );
 
             // current version: delete marker, newer than the null version
             const versionId2 = 'version1';
@@ -666,10 +681,13 @@ function getListingKey(key, vFormat) {
             const date2 = '1970-01-01T00:00:00.002Z';
             const value2 = `{"versionId":"${versionId2}","last-modified":"${date2}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(versionKey2, v),
-                value: value2,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(versionKey2, v),
+                    value: value2,
+                }),
+                FILTER_ACCEPT,
+            );
 
             assert.deepStrictEqual(delimiter.result(), EmptyResult);
         });
@@ -685,29 +703,38 @@ function getListingKey(key, vFormat) {
             const date1 = '1970-01-01T00:00:00.001Z';
             const value1 = `{"versionId":"${versionId1}","last-modified":"${date1}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(versionKey1, v),
-                value: value1,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(versionKey1, v),
+                    value: value1,
+                }),
+                FILTER_ACCEPT,
+            );
 
             // key2: null delete marker, parked by DelimiterVersions
             const masterKey2 = 'key2';
             const value2 = `{"versionId":"version2","isNull":true,"last-modified":"${date1}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(`${masterKey2}${VID_SEP}`, v),
-                value: value2,
-            }), FILTER_ACCEPT);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(`${masterKey2}${VID_SEP}`, v),
+                    value: value2,
+                }),
+                FILTER_ACCEPT,
+            );
 
             // key3: triggers the interruption
             const masterKey3 = 'key3';
             const versionKey3 = `${masterKey3}${VID_SEP}version3`;
             const value3 = `{"versionId":"version3","last-modified":"${date1}","isDeleteMarker":true}`;
 
-            assert.strictEqual(delimiter.filter({
-                key: getListingKey(versionKey3, v),
-                value: value3,
-            }), FILTER_END);
+            assert.strictEqual(
+                delimiter.filter({
+                    key: getListingKey(versionKey3, v),
+                    value: value3,
+                }),
+                FILTER_END,
+            );
 
             // nothing is decided on an interrupted listing: no false positive,
             // and the next listing restarts from the beginning (no key fully processed yet)
