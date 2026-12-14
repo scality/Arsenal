@@ -67,6 +67,39 @@ describe('AzureClient', () => {
         assert(client._client.credential instanceof StorageSharedKeyCredential);
     });
 
+    describe('_getAzureContentSettingsHeaders()', () => {
+        const client = new AzureClient({
+            azureStorageEndpoint: 'http://localhost:37425/',
+            azureStorageCredentials: {
+                storageAccountName: 'scality',
+                storageAccessKey: 'Zm9vCg==',
+            },
+            azureContainerName: 'azureTestBucketName',
+            dataStoreName: 'azureDataStore',
+            type: 'azure',
+        });
+
+        it('should map content headers to blob HTTP headers', () => {
+            const headers = client._getAzureContentSettingsHeaders({
+                contentType: 'text/plain',
+                cacheControl: 'max-age=3600',
+                contentDisposition: 'attachment',
+                contentEncoding: 'gzip',
+                contentLanguage: 'fr, en',
+            });
+            assert.strictEqual(headers.blobContentType, 'text/plain');
+            assert.strictEqual(headers.blobCacheControl, 'max-age=3600');
+            assert.strictEqual(headers.blobContentDisposition, 'attachment');
+            assert.strictEqual(headers.blobContentEncoding, 'gzip');
+            assert.strictEqual(headers.blobContentLanguage, 'fr, en');
+        });
+
+        it('should leave unset headers undefined', () => {
+            const headers = client._getAzureContentSettingsHeaders({});
+            assert.strictEqual(headers.blobContentLanguage, undefined);
+        });
+    });
+
     describe('addQueryParams()', () => {
         it('should append query parameters', () => {
             let url = AzureClient.addQueryParams('https://foo.blob.windows.com', '?sp=blalg&sv=bal');
