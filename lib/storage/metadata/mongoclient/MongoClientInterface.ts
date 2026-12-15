@@ -2321,58 +2321,52 @@ class MongoClientInterface {
         // shared by the version and placeholder deletes, whose events are
         // matched against each other downstream
         const token = uuidv4();
-        async.series(
-            [
-                next =>
-                    c
-                        .updateOne(
-                            {
-                                // Can't filter out objects with deletiong flag
-                                // as it will try and recreate an object with the same _id
-                                // instead we reset the flag to false, the data might be
-                                // inconsistent with the current state of the object but
-                                // this is not an issue as the object is in a temporary
-                                // placeholder (PHD) state
-                                _id: masterKey,
-                            },
-                            {
-                                $set: {
-                                    '_id': masterKey,
-                                    'value.isPHD': true,
-                                    'value.versionId': _vid,
-                                    'value.deleted': false,
-                                },
-                            },
-                            { upsert: true },
-                        )
-                        .then(() => next())
-                        .catch(err => next(err)),
-                // delete version
-                next =>
-                    this.internalDeleteObject(
-                        c,
-                        bucketName,
-                        versionKey,
-                        {},
-                        token,
-                        originOp,
-                        traceContext,
-                        log,
-                        err => {
-                            // we don't return an error in case we don't find
-                            // a version as we expect this case when dealing with
-                            // a versioning suspended object.
-                            if (err?.is.NoSuchKey) {
-                                return next(null);
-                            }
-                            return next(err);
-                        },
-                    ),
-            ],
-            err => {
-                if (err) {
-                    log.error('deleteObjectVerMaster: error deleting the object', {
-                        error: err.message,
+        const operations: ClientBulkWriteModel<ObjectNamespaces>[] = [
+            {
+                name: 'updateOne',
+                namespace: c.namespace,
+                // Can't filter out objects with deletiong flag
+                // as it will try and recreate an object with the same _id
+                // instead we reset the flag to false, the data might be
+                // inconsistent with the current state of the object but
+                // this is not an issue as the object is in a temporary
+                // placeholder (PHD) state
+                filter: { _id: masterKey },
+                update: {
+                    $set: {
+                        '_id': masterKey,
+                        'value.isPHD': true,
+                        'value.versionId': _vid,
+                        'value.deleted': false,
+                    },
+                },
+                upsert: true,
+            },
+            markObjectDeletedOperation(c.namespace, versionKey, {}, token, originOp, traceContext),
+            {
+                name: 'deleteOne',
+                namespace: c.namespace,
+                filter: { '_id': versionKey, 'value.deleted': token },
+            },
+        ];
+        // a single ordered command: the version is only deleted once the
+        // placeholder is in place
+        this.client.bulkWrite<ObjectNamespaces>(operations, { ordered: true, verboseResults: true }).then(
+            result => {
+                const placeholder = result.updateResults?.get(0);
+                if (!placeholder?.matchedCount && !placeholder?.didUpsert) {
+                    log.error('deleteObjectVerMaster: placeholder master was not written', {
+                        bucket: bucketName,
+                        key: objName,
+                    });
+                    return cb(errors.InternalError);
+                }
+                // a version not found is expected for a versioning suspended
+                // object, but one marked by this call must have been deleted
+                const marked = result.updateResults?.get(1)?.matchedCount;
+                const deleted = result.deleteResults?.get(2)?.deletedCount;
+                if (marked && !deleted) {
+                    log.error('deleteObjectVerMaster: marked version was not deleted', {
                         bucket: bucketName,
                         key: objName,
                     });
@@ -2390,6 +2384,16 @@ class MongoClientInterface {
                     log,
                     cb,
                 );
+            },
+            err => {
+                // operations following a failed one are not run: the placeholder
+                // may be left in place over a version that was not deleted
+                log.error('deleteObjectVerMaster: error deleting the object', {
+                    error: err.message,
+                    bucket: bucketName,
+                    key: objName,
+                });
+                return cb(errors.InternalError);
             },
         );
     }

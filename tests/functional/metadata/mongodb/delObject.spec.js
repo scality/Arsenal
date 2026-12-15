@@ -1,5 +1,6 @@
 const async = require('async');
 const assert = require('assert');
+const { promisify } = require('util');
 const sinon = require('sinon');
 const { MongoClient } = require('mongodb');
 const { context, propagation, trace } = require('@opentelemetry/api');
@@ -13,6 +14,7 @@ const logger = new werelogs.Logger('MongoClientInterface', 'debug', 'debug');
 const BucketInfo = require('../../../../lib/models/BucketInfo').default;
 const MetadataWrapper = require('../../../../lib/storage/metadata/MetadataWrapper');
 const genVID = require('../../../../lib/versioning/VersionID').generateVersionId;
+const { formatVersionKey } = require('../../../../lib/storage/metadata/mongoclient/utils');
 const { BucketVersioningKeyFormat } = versioning.VersioningConstants;
 
 const IMPL_NAME = 'mongodb';
@@ -425,6 +427,7 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                 const versionId = generateVersionId();
                 const objVal = { key: objName, versionId };
                 const deleted = [];
+                const batches = [];
                 // same OTEL context manager as the NodeSDK default, to check the
                 // request span stays active through the async chain of the delete
                 context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
@@ -462,12 +465,15 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                                     { versionId },
                                     logger,
                                     err => {
+                                        batches.push(...bulkWrite.args.map(([ops]) => ops.map(op => op.name)));
                                         // the server merges these into the stored value
                                         bulkWrite.args.forEach(([ops]) =>
                                             deleted.push(
                                                 JSON.parse(
                                                     JSON.stringify(
-                                                        ops[0].update.find(stage => stage.$set).$set.value
+                                                        ops
+                                                            .find(op => Array.isArray(op.update))
+                                                            .update.find(stage => stage.$set).$set.value
                                                             .$mergeObjects[2],
                                                     ),
                                                 ),
@@ -483,7 +489,12 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                             );
                         },
                         next => {
-                            // version delete, then placeholder master delete
+                            // placeholder write and version delete in one command,
+                            // then placeholder master delete
+                            assert.deepStrictEqual(batches, [
+                                ['updateOne', 'updateOne', 'deleteOne'],
+                                ['updateOne', 'deleteOne'],
+                            ]);
                             assert.strictEqual(deleted.length, 2);
                             const [version, master] = deleted;
                             assert.strictEqual(version.originOp, 's3:LifecycleExpiration:Delete');
@@ -499,6 +510,67 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                     ],
                     done,
                 );
+            });
+
+            it(`Should delete the master when its version is already gone ${variation.vFormat}`, async () => {
+                const objName = 'test-object';
+                const versionId = generateVersionId();
+                const vFormat = variation.vFormat;
+                await promisify(metadata.putObjectMD).call(
+                    metadata,
+                    BUCKET_NAME,
+                    objName,
+                    { key: objName, versionId },
+                    { versioning: true, versionId },
+                    logger,
+                );
+                // removed by a concurrent request: the placeholder write alone
+                // matches, which must not pass for the version being marked
+                await collection.deleteOne({ _id: formatVersionKey(objName, versionId, vFormat) });
+
+                await promisify(metadata.client.deleteObjectVerMaster).call(
+                    metadata.client,
+                    collection,
+                    BUCKET_NAME,
+                    objName,
+                    { versionId, vFormat },
+                    logger,
+                );
+
+                assert.strictEqual(await collection.countDocuments(), 0);
+            });
+
+            it(`Should keep a version put while the latest one is deleted ${variation.vFormat}`, async () => {
+                const objName = 'test-object';
+                const put = async () =>
+                    JSON.parse(
+                        await promisify(metadata.putObjectMD).call(
+                            metadata,
+                            BUCKET_NAME,
+                            objName,
+                            { key: objName },
+                            { versioning: true },
+                            logger,
+                        ),
+                    ).versionId;
+                const versionId1 = await put();
+
+                const [, versionId2] = await Promise.all([
+                    promisify(metadata.deleteObjectMD).call(
+                        metadata,
+                        BUCKET_NAME,
+                        objName,
+                        { versionId: versionId1 },
+                        logger,
+                    ),
+                    put(),
+                ]);
+
+                const latest = await promisify(metadata.getObjectMD).call(metadata, BUCKET_NAME, objName, null, logger);
+                assert.strictEqual(latest.versionId, versionId2);
+                const versionKey = versionId => formatVersionKey(objName, versionId, variation.vFormat);
+                assert.strictEqual(await collection.countDocuments({ _id: versionKey(versionId1) }), 0);
+                assert.strictEqual(await collection.countDocuments({ _id: versionKey(versionId2) }), 1);
             });
 
             it(`Should fail when version id non existent ${variation.vFormat}`, done => {
