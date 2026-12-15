@@ -107,6 +107,7 @@ export const s3middleware = {
 export const storage = {
     metadata: {
         MetadataWrapper: require('./lib/storage/metadata/MetadataWrapper'),
+        objectTag: require('./lib/storage/metadata/objectTag'),
         bucketclient: {
             BucketClientInterface: require('./lib/storage/metadata/bucketclient/' + 'BucketClientInterface'),
             LogConsumer: require('./lib/storage/metadata/bucketclient/LogConsumer'),
