@@ -12,9 +12,7 @@ const locations = {
 };
 
 const nonLocalizedFilter = { 'value.dataStoreName': { $nin: ['dr-source'] } };
-const notDeletedFilter = {
-    $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
-};
+const notDeletedFilter = { 'value.deleted': { $in: [null, false] } };
 
 describe('MongoClientInterface::hideNonLocalizedVersions', () => {
     let client;

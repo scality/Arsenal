@@ -89,6 +89,10 @@ function inc(str) {
     return str ? str.slice(0, str.length - 1) + String.fromCharCode(str.charCodeAt(str.length - 1) + 1) : str;
 }
 
+// filtering out objects flagged for deletion: `null` also matches a missing
+// field, which is how most objects are stored
+const NOT_DELETED_FILTER = { 'value.deleted': { $in: [null, false] } };
+
 /**
  * Builds the write marking an object as deleted: it rewrites the whole `value`
  * server-side, so that the oplog event carries the object metadata (delete
@@ -118,8 +122,8 @@ function markObjectDeletedOperation(
         name: 'updateOne',
         namespace,
         filter: {
-            '_id': key,
-            'value.deleted': { $in: [null, false] },
+            _id: key,
+            ...NOT_DELETED_FILTER,
             ...filter,
         },
         update: [
@@ -1632,8 +1636,7 @@ class MongoClientInterface {
                     c.findOne(
                         {
                             _id: key,
-                            // filtering out objects flagged for deletion
-                            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                            ...NOT_DELETED_FILTER,
                             ...nonLocalizedFilter,
                         },
                         {},
@@ -1765,7 +1768,7 @@ class MongoClientInterface {
             return c!
                 .find({
                     _id: { $in: keys },
-                    $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                    ...NOT_DELETED_FILTER,
                     ...nonLocalizedFilter,
                 })
                 .toArray()
@@ -1835,8 +1838,7 @@ class MongoClientInterface {
         c.find(
             {
                 _id: filter,
-                // filtering out objects flagged for deletion
-                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                ...NOT_DELETED_FILTER,
                 ...this.nonLocalizedQuery,
             },
             {},
@@ -1892,8 +1894,7 @@ class MongoClientInterface {
                     $gt: firstKey,
                     $lte: versionKey,
                 },
-                // filtering out objects flagged for deletion
-                $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                ...NOT_DELETED_FILTER,
                 ...this.nonLocalizedQuery,
             },
             { projection: { _id: 1 } },
@@ -2267,7 +2268,7 @@ class MongoClientInterface {
                     c.findOne(
                         {
                             _id: masterKey,
-                            $or: [{ 'value.deleted': { $exists: false } }, { 'value.deleted': { $eq: false } }],
+                            ...NOT_DELETED_FILTER,
                         },
                         {},
                     )
