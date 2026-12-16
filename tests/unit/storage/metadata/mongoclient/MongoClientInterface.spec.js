@@ -2,7 +2,7 @@ const async = require('async');
 const assert = require('assert');
 const werelogs = require('werelogs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
-const { Collection, Db } = require('mongodb');
+const { Collection, Db, MongoClientBulkWriteError } = require('mongodb');
 const sinon = require('sinon');
 const constants = require('../../../../../lib/constants');
 const errors = require('../../../../../lib/errors').default;
@@ -962,26 +962,32 @@ describe('MongoClientInterface, tests', () => {
 
 describe('MongoClientInterface, updateDeleteMaster', () => {
     it('Should return delete operation', done => {
-        const op = mongoTestClient.updateDeleteMaster(true, 'v1', {}, {}, true);
-        assert(op.deleteOne);
+        const op = mongoTestClient.updateDeleteMaster('metadata.bucket', true, 'v1', {}, {}, true);
+        assert.deepStrictEqual(op, { name: 'deleteOne', namespace: 'metadata.bucket', filter: {} });
         return done();
     });
 
     it('Should return update operation (no delete marker v1)', done => {
-        const op = mongoTestClient.updateDeleteMaster(false, 'v1', {}, {}, true);
-        assert(op.updateOne);
+        const op = mongoTestClient.updateDeleteMaster('metadata.bucket', false, 'v1', {}, {}, true);
+        assert.strictEqual(op.name, 'updateOne');
         return done();
     });
 
     it('Should return update operation (v0)', done => {
-        const op = mongoTestClient.updateDeleteMaster(true, 'v0', {}, {}, true);
-        assert(op.updateOne);
+        const op = mongoTestClient.updateDeleteMaster('metadata.bucket', true, 'v0', {}, {}, true);
+        assert.deepStrictEqual(op, {
+            name: 'updateOne',
+            namespace: 'metadata.bucket',
+            filter: {},
+            update: {},
+            upsert: true,
+        });
         return done();
     });
 
     it('Should return update operation (no delete marker v0)', done => {
-        const op = mongoTestClient.updateDeleteMaster(false, 'v0', {}, {}, true);
-        assert(op.updateOne);
+        const op = mongoTestClient.updateDeleteMaster('metadata.bucket', false, 'v0', {}, {}, true);
+        assert.strictEqual(op.name, 'updateOne');
         return done();
     });
 });
@@ -1224,7 +1230,7 @@ describe('MongoClientInterface, putObjectVerCase4', () => {
             cb(null, objMD.getValue());
         });
 
-        sandbox.stub(collection, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
+        sandbox.stub(client.client, 'bulkWrite').rejects(new Error('Simulated bulkWrite error'));
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -1266,9 +1272,9 @@ describe('MongoClientInterface, putObjectVerCase4', () => {
             cb(null, objVal);
         });
 
-        const duplicateKeyError = new Error('Duplicate key error');
-        duplicateKeyError.code = 11000;
-        sandbox.stub(collection, 'bulkWrite').rejects(duplicateKeyError);
+        const duplicateKeyError = new MongoClientBulkWriteError({ message: 'write error' });
+        duplicateKeyError.writeErrors.set(0, { code: 11000, message: 'E11000 duplicate key error' });
+        const bulkWrite = sandbox.stub(client.client, 'bulkWrite').rejects(duplicateKeyError);
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -1283,6 +1289,7 @@ describe('MongoClientInterface, putObjectVerCase4', () => {
         client.putObjectVerCase4(collection, bucketName, objName, objMD.getValue(), params, logger, (err, result) => {
             try {
                 assert(!err, 'Expected no error for duplicate key');
+                assert(bulkWrite.calledOnce, 'Expected the master write to fail');
                 assert(result, 'Expected result for duplicate key');
                 assert.strictEqual(result, `{"versionId": "${versionId}"}`, 'Expected versionId in result');
                 done();
@@ -1307,7 +1314,7 @@ describe('MongoClientInterface, putObjectVerCase4', () => {
             cb(null, objMD.getValue());
         });
 
-        const bulkWriteStub = sandbox.stub(collection, 'bulkWrite').resolves({
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').resolves({
             modifiedCount: 1,
             upsertedCount: 1,
             matchedCount: 1,
@@ -1338,11 +1345,11 @@ describe('MongoClientInterface, putObjectVerCase4', () => {
         assert(bulkWriteStub.calledOnce, 'Expected bulkWrite to be called');
         const bulkOps = bulkWriteStub.firstCall.args[0];
         const masterUpdateOp = bulkOps.find(
-            op => op.updateOne && op.updateOne.filter._id === formatMasterKey(objName, BucketVersioningKeyFormat.v1),
+            op => op.name === 'updateOne' && op.filter._id === formatMasterKey(objName, BucketVersioningKeyFormat.v1),
         );
         assert(masterUpdateOp, 'Expected master update operation');
         assert(
-            masterUpdateOp.updateOne.filter.$or[0]['value.versionId'].$exists === false,
+            masterUpdateOp.filter.$or[0]['value.versionId'].$exists === false,
             'Expected filter to check for non-existing versionId',
         );
     });
