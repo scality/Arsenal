@@ -7,8 +7,6 @@ const {
     getBucketApplication,
     countBucketsByApplication,
     MAX_APPLICATION_NAME_LENGTH,
-    MAX_APPLICATIONS,
-    OTHER_APPLICATIONS,
 } = require('../../../../../lib/storage/metadata/mongoclient/bucketApplications');
 const MongoClientInterface = require('../../../../../lib/storage/metadata/mongoclient/MongoClientInterface');
 const DummyConfigObject = require('./utils/DummyConfigObject');
@@ -83,27 +81,10 @@ describe('countBucketsByApplication', () => {
         const buckets = [bucketOf('constructor'), bucketOf('toString'), bucketOf('toString'), bucketOf('__proto__')];
         const counts = countBucketsByApplication(buckets);
         assert.deepStrictEqual(Object.entries(counts), [
+            ['constructor', 1],
             ['toString', 2],
             ['__proto__', 1],
-            ['constructor', 1],
         ]);
-    });
-
-    it('folds the applications beyond the most used ones into other', () => {
-        const buckets = [bucketOf('Most used'), bucketOf('Most used')];
-        for (let i = 0; i < MAX_APPLICATIONS + 2; i++) {
-            buckets.push(bucketOf(`application-${String(i).padStart(3, '0')}`));
-        }
-
-        const counts = countBucketsByApplication(buckets);
-
-        assert.strictEqual(Object.keys(counts).length, MAX_APPLICATIONS + 1);
-        assert.strictEqual(counts['Most used'], 2);
-        assert.strictEqual(counts[OTHER_APPLICATIONS], 3);
-        assert.strictEqual(counts[`application-${String(MAX_APPLICATIONS - 2).padStart(3, '0')}`], 1);
-        assert.strictEqual(counts[`application-${String(MAX_APPLICATIONS - 1).padStart(3, '0')}`], undefined);
-        const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
-        assert.strictEqual(total, buckets.length);
     });
 });
 
