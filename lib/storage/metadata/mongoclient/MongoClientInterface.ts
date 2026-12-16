@@ -1419,12 +1419,24 @@ class MongoClientInterface {
             return putObjectEntry([versionOp], cb);
         }
 
+        // both existence checks in one indexed, covered lookup; the write-time
+        // filters below still guard against concurrent changes
         return c
-            .findOne({ _id: masterKey })
-            .then(checkObj => {
-                const objUpsert = !checkObj;
+            .find({ _id: { $in: [masterKey, versionKey] } }, { projection: { _id: 1 } })
+            .toArray()
+            .then(docs => {
+                const masterExists = docs.some(doc => doc._id === masterKey);
+                const versionExists = docs.some(doc => doc._id === versionKey);
                 // initiating array of operations with version creation/update
                 const ops: AnyBulkWriteOperation<ObjectMetastoreDocument>[] = [versionOp];
+
+                // existing versioned entry update.
+                // if master entry doesn't exist, skip upsert of master
+                if (versionExists && !masterExists) {
+                    putObjectEntry(ops, cb);
+                    return null;
+                }
+
                 // filter to get master
                 const filter = {
                     '_id': masterKey,
@@ -1434,34 +1446,18 @@ class MongoClientInterface {
                 const update = {
                     $set: { _id: masterKey, value: objVal },
                 };
-
-                c.findOne({ _id: versionKey })
-                    .then(verObj => {
-                        // existing versioned entry update.
-                        // if master entry doesn't exist, skip upsert of master
-                        if (verObj && !checkObj) {
-                            putObjectEntry(ops, cb);
-                            return null;
-                        }
-
-                        // updating or deleting master depending on the last version put
-                        // in v0 the master gets updated, in v1 the master gets deleted if version is
-                        // a delete marker or updated otherwise.
-                        const masterOp = this.updateDeleteMaster(
-                            objVal.isDeleteMarker || false,
-                            params.vFormat,
-                            filter,
-                            update,
-                            objUpsert,
-                        );
-                        ops.push(masterOp);
-                        putObjectEntry(ops, cb);
-                        return null;
-                    })
-                    .catch(err => {
-                        log.error('putObjectVerCase3: mongoDB error finding object', { err });
-                        return cb(errors.InternalError);
-                    });
+                // updating or deleting master depending on the last version put
+                // in v0 the master gets updated, in v1 the master gets deleted if version is
+                // a delete marker or updated otherwise.
+                const masterOp = this.updateDeleteMaster(
+                    objVal.isDeleteMarker || false,
+                    params.vFormat,
+                    filter,
+                    update,
+                    !masterExists,
+                );
+                ops.push(masterOp);
+                putObjectEntry(ops, cb);
                 return null;
             })
             .catch(err => {

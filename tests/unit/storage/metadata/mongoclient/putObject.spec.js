@@ -486,19 +486,92 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
         return done();
     });
 
-    it('should throw InternalError when findOne fails', done => {
+    // answers the master/version existence lookup with the given ids
+    const existing = (...ids) => sinon.stub().returns({ toArray: () => Promise.resolve(ids.map(_id => ({ _id }))) });
+
+    function run(collection, objVal = { versionId: '1234' }, params = { versionId: '1234', vFormat: 'v0' }) {
+        return promisify(client.putObjectVerCase3.bind(client))(
+            collection,
+            'example-bucket',
+            'example-object',
+            objVal,
+            params,
+            logger,
+        );
+    }
+
+    it('should look up master and version existence in a single indexed query', async () => {
+        const collection = { find: existing('example-master-key'), bulkWrite: sinon.stub().resolves({}) };
+        await run(collection);
+        sinon.assert.calledOnceWithExactly(
+            collection.find,
+            { _id: { $in: ['example-master-key', 'example-version-key'] } },
+            { projection: { _id: 1 } },
+        );
+    });
+
+    it('should update the master only if it still holds this version when the master exists', async () => {
+        const collection = { find: existing('example-master-key'), bulkWrite: sinon.stub().resolves({}) };
+        await run(collection);
+        const ops = collection.bulkWrite.firstCall.args[0];
+        assert.strictEqual(ops.length, 2);
+        assert.strictEqual(ops[0].updateOne.filter._id, 'example-version-key');
+        assert.deepStrictEqual(ops[1].updateOne.filter, { '_id': 'example-master-key', 'value.versionId': '1234' });
+        assert.strictEqual(ops[1].updateOne.upsert, false);
+    });
+
+    it('should update the master the same way when both master and version exist', async () => {
         const collection = {
-            findOne: () => Promise.reject(errors.InternalError),
+            find: existing('example-master-key', 'example-version-key'),
+            bulkWrite: sinon.stub().resolves({}),
+        };
+        await run(collection);
+        const ops = collection.bulkWrite.firstCall.args[0];
+        assert.strictEqual(ops.length, 2);
+        assert.strictEqual(ops[1].updateOne.upsert, false);
+    });
+
+    it('should delete the v1 master when writing a delete marker it holds', async () => {
+        const collection = { find: existing('example-master-key'), bulkWrite: sinon.stub().resolves({}) };
+        await run(collection, { versionId: '1234', isDeleteMarker: true }, { versionId: '1234', vFormat: 'v1' });
+        const ops = collection.bulkWrite.firstCall.args[0];
+        assert.deepStrictEqual(ops[1], {
+            deleteOne: { filter: { '_id': 'example-master-key', 'value.versionId': '1234' } },
+        });
+    });
+
+    it('should update an existing version alone when the master is missing', async () => {
+        const collection = { find: existing('example-version-key'), bulkWrite: sinon.stub().resolves({}) };
+        await run(collection);
+        const ops = collection.bulkWrite.firstCall.args[0];
+        assert.strictEqual(ops.length, 1);
+        assert.strictEqual(ops[0].updateOne.filter._id, 'example-version-key');
+    });
+
+    it('should upsert the master when neither master nor version exist', async () => {
+        const collection = { find: existing(), bulkWrite: sinon.stub().resolves({}) };
+        await run(collection);
+        const ops = collection.bulkWrite.firstCall.args[0];
+        assert.strictEqual(ops.length, 2);
+        assert.deepStrictEqual(ops[1].updateOne.filter, { '_id': 'example-master-key', 'value.versionId': '1234' });
+        assert.strictEqual(ops[1].updateOne.upsert, true);
+    });
+
+    it('should throw InternalError when the existence lookup fails', done => {
+        const collection = {
+            find: () => ({ toArray: () => Promise.reject(errors.InternalError) }),
+            bulkWrite: sinon.stub().resolves({}),
         };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
+            sinon.assert.notCalled(collection.bulkWrite);
             return done();
         });
     });
 
     it('should throw NoSuchVersion when bulkWrite fails', done => {
         const collection = {
-            findOne: () => Promise.resolve({}),
+            find: existing('example-master-key'),
             bulkWrite: () => Promise.reject(errors.InternalError),
         };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
@@ -512,7 +585,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
             code: 11000,
         };
         const collection = {
-            findOne: () => Promise.resolve({}),
+            find: existing('example-master-key'),
             bulkWrite: () => Promise.reject(error),
         };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
@@ -523,7 +596,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
 
     it('should return versionId', done => {
         const collection = {
-            findOne: () => Promise.resolve({}),
+            find: existing('example-master-key'),
             bulkWrite: () => Promise.resolve(),
         };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, (err, res) => {
@@ -536,7 +609,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     it('should apply params.conditions to the version filter', async () => {
         let capturedOps;
         const collection = {
-            findOne: () => Promise.resolve({}),
+            find: existing('example-master-key'),
             bulkWrite: ops => {
                 capturedOps = ops;
                 return Promise.resolve();
@@ -555,7 +628,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     it('should return PreconditionFailed when the existing version does not satisfy params.conditions', async () => {
         const error = { code: 11000, writeErrors: [{ index: 0 }] };
         const collection = {
-            findOne: () => Promise.resolve({}),
+            find: existing('example-master-key'),
             bulkWrite: () => Promise.reject(error),
         };
         const params = { conditions: { number: { $gt: 42 } } };
@@ -569,7 +642,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     it('should return a retryable InternalError when the master op races, even with params.conditions', async () => {
         const error = { code: 11000, writeErrors: [{ index: 1 }] };
         const collection = {
-            findOne: () => Promise.resolve({}),
+            find: existing('example-master-key'),
             bulkWrite: () => Promise.reject(error),
         };
         const params = { conditions: { number: { $gt: 42 } } };
@@ -711,7 +784,7 @@ describe('MongoClientInterface: non-localized versions never become master', () 
         function run(objVal) {
             const collection = {
                 // an existing master, so the master op is not skipped for other reasons
-                findOne: sinon.stub().resolves({ _id: 'example-master-key', value: objVal }),
+                find: sinon.stub().returns({ toArray: () => Promise.resolve([{ _id: 'example-master-key' }]) }),
                 bulkWrite: sinon.stub().resolves({}),
             };
             return new Promise(resolve =>
@@ -722,10 +795,10 @@ describe('MongoClientInterface: non-localized versions never become master', () 
         }
 
         it('should write the version alone when it is non-localized', async () => {
-            const { bulkWrite, findOne } = await run(Object.assign({}, nonLocalized));
+            const { bulkWrite, find } = await run(Object.assign({}, nonLocalized));
             assert.strictEqual(bulkWrite.firstCall.args[0].length, 1);
-            // the master and version lookups only serve the master operation
-            sinon.assert.notCalled(findOne);
+            // the existence lookup only serves the master operation
+            sinon.assert.notCalled(find);
         });
 
         it('should write the master as well when it is localized', async () => {

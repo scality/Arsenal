@@ -8,7 +8,8 @@ const { errors, versioning } = require('../../../../index');
 const logger = new werelogs.Logger('MongoClientInterface', 'debug', 'debug');
 const BucketInfo = require('../../../../lib/models/BucketInfo').default;
 const MetadataWrapper = require('../../../../lib/storage/metadata/MetadataWrapper');
-const { formatVersionKey } = require('../../../../lib/storage/metadata/mongoclient/utils');
+const { Collection } = require('mongodb');
+const { formatMasterKey, formatVersionKey } = require('../../../../lib/storage/metadata/mongoclient/utils');
 const { VersionID } = require('../../../../lib/versioning');
 const { BucketVersioningKeyFormat } = versioning.VersioningConstants;
 
@@ -590,6 +591,96 @@ describe('MongoClientInterface:metadata.putObjectMD', () => {
                     ],
                     done,
                 );
+            });
+
+            describe(`master handling on a supplied versionId put ${variation.it}`, () => {
+                const OTHER_VERSION_ID = '98451712418844999998RG001  22019.0';
+                const params = { versioning: true, versionId: VERSION_ID, repairMaster: null };
+                const objVal = { key: OBJECT_NAME, versionId: VERSION_ID };
+                const latest = { key: OBJECT_NAME, versionId: OTHER_VERSION_ID };
+                const latestParams = { ...params, versionId: OTHER_VERSION_ID };
+                let putObjectMD;
+                let masterKey;
+                let versionKey;
+
+                const getMaster = () => collection.findOne({ _id: masterKey }).then(doc => doc && doc.value);
+                const putVersion = (versionId, value) =>
+                    collection.insertOne({
+                        _id: formatVersionKey(OBJECT_NAME, versionId, variation.vFormat),
+                        value: { key: OBJECT_NAME, versionId, ...value },
+                    });
+                const bucketCalls = spy => spy.thisValues.filter(c => c.collectionName === BUCKET_NAME).length;
+                // answers the existence lookup with the given ids, as if it ran before a concurrent change
+                const stubLookup = ids => {
+                    const find = Collection.prototype.find;
+                    sinon.stub(Collection.prototype, 'find').callsFake(function fakeFind(filter, ...rest) {
+                        if (this.collectionName === BUCKET_NAME && filter?._id?.$in) {
+                            return { toArray: () => Promise.resolve(ids.map(_id => ({ _id }))) };
+                        }
+                        return find.call(this, filter, ...rest);
+                    });
+                };
+
+                beforeEach(() => {
+                    putObjectMD = promisify(metadata.putObjectMD.bind(metadata));
+                    masterKey = formatMasterKey(OBJECT_NAME, variation.vFormat);
+                    versionKey = formatVersionKey(OBJECT_NAME, VERSION_ID, variation.vFormat);
+                });
+
+                it(`should check existence with a single lookup ${variation.it}`, async () => {
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, objVal, params, logger);
+                    const find = sinon.spy(Collection.prototype, 'find');
+                    const findOne = sinon.spy(Collection.prototype, 'findOne');
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, { ...objVal, updated: true }, params, logger);
+                    assert.strictEqual(bucketCalls(find), 1);
+                    assert.strictEqual(bucketCalls(findOne), 0);
+                    assert.strictEqual((await getMaster()).updated, true);
+                });
+
+                it(`should leave a master holding another version untouched ${variation.it}`, async () => {
+                    await putVersion(VERSION_ID, { updated: false });
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, latest, latestParams, logger);
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, { ...objVal, updated: true }, params, logger);
+                    assert.strictEqual((await getMaster()).versionId, OTHER_VERSION_ID);
+                    const version = await collection.findOne({ _id: versionKey });
+                    assert.strictEqual(version.value.updated, true);
+                });
+
+                it(`should not recreate a missing master when updating a version ${variation.it}`, async () => {
+                    await putVersion(VERSION_ID, { updated: false });
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, { ...objVal, updated: true }, params, logger);
+                    assert.strictEqual(await getMaster(), null);
+                    const version = await collection.findOne({ _id: versionKey });
+                    assert.strictEqual(version.value.updated, true);
+                });
+
+                it(`should keep a placeholder master when putting another version ${variation.it}`, async () => {
+                    await collection.insertOne({
+                        _id: masterKey,
+                        value: { isPHD: true, versionId: OTHER_VERSION_ID },
+                    });
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, objVal, params, logger);
+                    const master = await getMaster();
+                    assert.strictEqual(master.isPHD, true);
+                    assert.strictEqual(master.versionId, OTHER_VERSION_ID);
+                });
+
+                it(`should fail rather than overwrite a master created after the lookup ${variation.it}`, async () => {
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, latest, latestParams, logger);
+                    stubLookup([]);
+                    await assert.rejects(
+                        putObjectMD(BUCKET_NAME, OBJECT_NAME, objVal, params, logger),
+                        err => err.is.InternalError,
+                    );
+                    assert.strictEqual((await getMaster()).versionId, OTHER_VERSION_ID);
+                });
+
+                it(`should not recreate a master deleted after the lookup ${variation.it}`, async () => {
+                    await putVersion(VERSION_ID, { updated: false });
+                    stubLookup([masterKey, versionKey]);
+                    await putObjectMD(BUCKET_NAME, OBJECT_NAME, { ...objVal, updated: true }, params, logger);
+                    assert.strictEqual(await getMaster(), null);
+                });
             });
 
             describe(`params.conditions on a version put ${variation.it}`, () => {

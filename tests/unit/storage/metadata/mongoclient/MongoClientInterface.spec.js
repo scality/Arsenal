@@ -787,9 +787,8 @@ describe('MongoClientInterface, tests', () => {
                 .setContentLength(100)
                 .setLastModified(new Date());
 
-            // Mock findOne to throw an error
-            const originalFindOne = collection.findOne;
-            collection.findOne = () => Promise.reject(new Error('Simulated MongoDB error'));
+            const originalFind = collection.find;
+            collection.find = () => ({ toArray: () => Promise.reject(new Error('Simulated MongoDB error')) });
 
             const params = {
                 vFormat: BucketVersioningKeyFormat.v1,
@@ -810,8 +809,7 @@ describe('MongoClientInterface, tests', () => {
                 params,
                 logger,
                 (err, result) => {
-                    // Restore original findOne
-                    collection.findOne = originalFindOne;
+                    collection.find = originalFind;
 
                     try {
                         assert(err, 'Expected an error to be returned');
