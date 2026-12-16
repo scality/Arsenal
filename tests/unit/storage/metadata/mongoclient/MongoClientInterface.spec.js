@@ -2987,7 +2987,7 @@ describe('MongoClientInterface, bucket capabilities', () => {
         );
     });
 
-    it('should handle MongoDB modifiedCount === 0 & upsertedCount === 0 in putBucketAttributesCapabilities', done => {
+    it('should return NoSuchBucket when no bucket matches in putBucketAttributesCapabilities', done => {
         const bucketName = 'test-bucket-putbucketattributescapabilities';
         const capabilityName = 'VeeamSOSApi';
         const capabilityField = 'CapacityInfo';
@@ -3017,13 +3017,39 @@ describe('MongoClientInterface, bucket capabilities', () => {
             err => {
                 try {
                     assert(err, 'Expected an error to be returned');
-                    assert(err.is && err.is.InternalError, 'Expected InternalError');
+                    assert(err.is && err.is.NoSuchBucket, 'Expected NoSuchBucket');
                     done();
                 } catch (assertionError) {
                     done(assertionError);
                 }
             },
         );
+    });
+
+    it('should not recreate a deleted bucket in putBucketAttributesCapabilities', async () => {
+        const bucketName = 'test-bucket-putbucketattributescapabilities-deleted';
+        const capabilityValue = {
+            Capacity: 1n,
+            Available: 1n,
+            Used: 0n,
+            LastModified: '2021-09-29T14:00:00.000Z',
+        };
+
+        await promisify(createBucket)(client, bucketName, false);
+        await promisify(client.deleteBucket).bind(client)(bucketName, logger);
+
+        await assert.rejects(
+            promisify(client.putBucketAttributesCapabilities).bind(client)(
+                bucketName,
+                'VeeamSOSApi',
+                'CapacityInfo',
+                capabilityValue,
+                logger,
+            ),
+            err => err?.is?.NoSuchBucket,
+        );
+        const doc = await client.getCollection('__metastore').findOne({ _id: bucketName });
+        assert.strictEqual(doc, null);
     });
 
     it('should handle MongoDB error in deleteBucketAttributesCapability', done => {
