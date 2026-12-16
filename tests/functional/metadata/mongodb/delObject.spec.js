@@ -472,7 +472,11 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                                                 JSON.parse(
                                                     JSON.stringify(
                                                         ops
-                                                            .find(op => Array.isArray(op.update))
+                                                            .find(
+                                                                op =>
+                                                                    Array.isArray(op.update) &&
+                                                                    op.update.some(stage => stage.$unset),
+                                                            )
                                                             .update.find(stage => stage.$set).$set.value
                                                             .$mergeObjects[2],
                                                     ),
@@ -528,15 +532,35 @@ describe('MongoClientInterface::metadata.deleteObjectMD', () => {
                 // matches, which must not pass for the version being marked
                 await collection.deleteOne({ _id: formatVersionKey(objName, versionId, vFormat) });
 
-                await promisify(metadata.client.deleteObjectVerMaster).call(
-                    metadata.client,
-                    collection,
-                    BUCKET_NAME,
-                    objName,
-                    { versionId, vFormat },
-                    logger,
-                );
+                await promisify(metadata.deleteObjectMD).call(metadata, BUCKET_NAME, objName, { versionId }, logger);
 
+                assert.strictEqual(await collection.countDocuments(), 0);
+            });
+
+            itOnlyInV1('Should leave no master when deleting versions behind a delete marker', async () => {
+                const objName = 'test-object';
+                const put = isDeleteMarker =>
+                    promisify(metadata.putObjectMD)
+                        .call(
+                            metadata,
+                            BUCKET_NAME,
+                            objName,
+                            { key: objName, isDeleteMarker },
+                            { versioning: true },
+                            logger,
+                        )
+                        .then(res => JSON.parse(res).versionId);
+                const del = versionId =>
+                    promisify(metadata.deleteObjectMD).call(metadata, BUCKET_NAME, objName, { versionId }, logger);
+                const versionId = await put(false);
+                const deleteMarkerId = await put(true);
+
+                await del(versionId);
+                // the delete marker alone
+                assert.strictEqual(await collection.countDocuments(), 1);
+                await assert.rejects(promisify(getObject)('\x7fMtest-object'), err => err.is.NoSuchKey);
+
+                await del(deleteMarkerId);
                 assert.strictEqual(await collection.countDocuments(), 0);
             });
 
