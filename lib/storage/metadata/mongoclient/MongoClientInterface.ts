@@ -913,18 +913,14 @@ class MongoClientInterface {
             },
             {
                 $set: {
-                    _id: bucketName,
                     value: newBucketMD,
                 },
             },
-            {
-                upsert: true,
-            },
         )
             .then(result => {
-                if (result.matchedCount === 0 && result.modifiedCount === 0 && result.upsertedCount === 0) {
-                    log.debug('putBucketAttributes: failed to update bucket', { bucketName });
-                    return cb(errors.InternalError);
+                if (result.matchedCount === 0) {
+                    log.debug('putBucketAttributes: bucket not found', { bucketName });
+                    return cb(errors.NoSuchBucket);
                 }
                 return cb(null);
             })

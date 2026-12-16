@@ -2912,7 +2912,7 @@ describe('MongoClientInterface, putBucketAttributes', () => {
         });
     });
 
-    it('should handle MongoDB modifiedCount === 0 and upsertedCount === 0 in putBucketAttributes', done => {
+    it('should return NoSuchBucket when no bucket matches in putBucketAttributes', done => {
         const bucketName = 'test-bucket-putbucketattributes';
 
         const mockCollection = {
@@ -2928,12 +2928,26 @@ describe('MongoClientInterface, putBucketAttributes', () => {
         client.putBucketAttributes(bucketName, baseBucket, logger, err => {
             try {
                 assert(err, 'Expected an error to be returned');
-                assert(err.is.InternalError, 'Expected InternalError');
+                assert(err.is.NoSuchBucket, 'Expected NoSuchBucket');
                 done();
             } catch (assertionError) {
                 done(assertionError);
             }
         });
+    });
+
+    it('should not recreate a deleted bucket in putBucketAttributes', async () => {
+        const bucketName = 'test-bucket-putbucketattributes-deleted';
+
+        await promisify(createBucket)(client, bucketName, false);
+        await promisify(client.deleteBucket).bind(client)(bucketName, logger);
+
+        await assert.rejects(
+            promisify(client.putBucketAttributes).bind(client)(bucketName, baseBucket, logger),
+            err => err?.is?.NoSuchBucket,
+        );
+        const doc = await client.getCollection('__metastore').findOne({ _id: bucketName });
+        assert.strictEqual(doc, null);
     });
 });
 
