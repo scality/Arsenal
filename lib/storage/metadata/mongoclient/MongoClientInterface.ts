@@ -31,12 +31,10 @@ import {
     WithId,
     Filter,
     Collection,
-    AnyBulkWriteOperation,
     ClientBulkWriteModel,
     UpdateFilter,
     MongoServerError,
-    MongoBulkWriteError,
-    WriteError,
+    MongoClientBulkWriteError,
     Document as MongoDocument,
 } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
@@ -1099,39 +1097,31 @@ class MongoClientInterface {
      * In v1 the master gets deleted instead of being
      * updated like in v0 when the last version is a delete
      * marker
+     * @param {String} namespace namespace of the bucket collection
      * @param {Boolean} isDeleteMarker isDeleteMarker tag
      * @param {String} vFormat vFormat of bucket
      * @param {Object} filter filter to get master
      * @param {Object} update value to update master with
      * @param {Boolean} upsert if upserting is needed
-     * @return {Object} mongo operation
+     * @return {Object} operation for MongoClient.bulkWrite
      */
     updateDeleteMaster(
+        namespace: string,
         isDeleteMarker: boolean,
         vFormat: string,
-        filter: any,
-        update: any,
+        filter: Filter<ObjectMetastoreDocument>,
+        update: UpdateFilter<ObjectMetastoreDocument>,
         upsert: boolean,
-    ): AnyBulkWriteOperation<ObjectMetastoreDocument> {
+    ): ClientBulkWriteModel<ObjectNamespaces> {
         // delete master when we are in v1 and the version is a delete
         // marker
         if (isDeleteMarker && vFormat === BUCKET_VERSIONS.v1) {
-            return {
-                deleteOne: {
-                    filter,
-                },
-            };
+            return { name: 'deleteOne', namespace, filter };
         }
 
         // in v0 or if the version is not a delete marker the master
         // simply gets updated
-        return {
-            updateOne: {
-                filter,
-                update,
-                upsert,
-            },
-        };
+        return { name: 'updateOne', namespace, filter, update, upsert };
     }
 
     /**
@@ -1182,14 +1172,14 @@ class MongoClientInterface {
         const versionKey = formatVersionKey(objName, versionId, params.vFormat);
         const masterKey = formatMasterKey(objName, params.vFormat);
         // initiating array of operations with version creation
-        const ops: AnyBulkWriteOperation<ObjectMetastoreDocument>[] = [
+        const ops: ClientBulkWriteModel<ObjectNamespaces>[] = [
             {
-                insertOne: {
-                    document: {
-                        _id: versionKey,
-                        value: objVal,
-                    } as ObjectMetastoreDocument,
-                },
+                name: 'insertOne',
+                namespace: c.namespace,
+                document: {
+                    _id: versionKey,
+                    value: objVal,
+                } as ObjectMetastoreDocument,
             },
         ];
         // filter to get master
@@ -1207,6 +1197,7 @@ class MongoClientInterface {
         // a master never holds a non-localized version, see Mongoclient.md
         if (this.isLocalized(objVal)) {
             const masterOp = this.updateDeleteMaster(
+                c.namespace,
                 objVal.isDeleteMarker || false,
                 params.vFormat,
                 filter,
@@ -1215,11 +1206,12 @@ class MongoClientInterface {
             );
             ops.push(masterOp);
         }
-        c.bulkWrite(ops, {
-            ordered: true,
-        })
+        // a single ordered command: the master is only written once the
+        // version is in place
+        this.client
+            .bulkWrite<ObjectNamespaces>(ops, { ordered: true })
             .then(() => cb(null, `{"versionId": "${versionId}"}`))
-            .catch((err: MongoBulkWriteError) => {
+            .catch(err => {
                 /*
                  * Previously related to https://jira.mongodb.org/browse/SERVER-14322
                  * the issue has been fixed in MongoDB v5.0+.
@@ -1233,35 +1225,31 @@ class MongoClientInterface {
                  * are the same (affecting the first operation), or if the master
                  * version is updated concurrently.
                  */
-                if (err.code === MONGODB_DUPLICATE_KEY_ERROR) {
+                // The bulkWrite is ordered, so it stops at the first write error:
+                // its index tells which operation failed (0 = version, 1 = master).
+                // A non-localized version writes no master op, so index 1 cannot occur.
+                const bulkErrors = err instanceof MongoClientBulkWriteError ? err.writeErrors : undefined;
+                const versionError = bulkErrors?.get(0);
+                const masterError = bulkErrors?.get(1);
+                const writeError = versionError ?? masterError;
+                if (writeError?.code === MONGODB_DUPLICATE_KEY_ERROR) {
                     log.debug('putObjectVerCase1: error putting object version', {
-                        code: err.code,
-                        error: err.errmsg,
+                        code: writeError.code,
+                        error: writeError.message,
                         isRetry: !!isRetry,
                     });
-
-                    // When entering this catch, we are guaranteed to have at least one
-                    // error ("OneOrMore<WriteError"). As the operation os ordered, we
-                    // also have one more guarantee: the operation stops at the first error
-                    // encountered, and thus won't execute any pending operation.
-                    // As a result, checking for the [0] error is enough to know, after checking
-                    // its index, what operation failed.
-                    const bulkError: WriteError = err.writeErrors[0];
-                    // Check index of the operation that failed (0 = version, 1 = master).
-                    // A non-localized version writes no master op, so index 1 cannot occur.
-                    const isMasterOpError = bulkError.index === 1;
 
                     // Master operation failed but version succeeded.
                     // This error is expected, it means that two differents version were
                     // put at the same time.
-                    if (isMasterOpError) {
+                    if (masterError) {
                         return cb(null, `{"versionId": "${versionId}"}`);
                     }
 
                     // If no upserts succeeded and this is not a retry yet, try again with a new version ID
                     if (!isRetry) {
                         log.error('putObjectVerCase1: race condition upserting versionId', {
-                            error: err.errmsg,
+                            error: writeError.message,
                         });
                         return process.nextTick(() =>
                             this.putObjectVerCase1(c, bucketName, objName, objVal, params, log, cb, true),
@@ -1270,13 +1258,13 @@ class MongoClientInterface {
 
                     // Version operation failed twice, reject the operation.
                     log.error('putObjectVerCase1: version operation failed twice', {
-                        error: err.errmsg,
+                        error: writeError.message,
                     });
                     return cb(errors.InternalError);
                 }
 
                 log.error('putObjectVerCase1: error putting object version', {
-                    error: err.errmsg,
+                    error: writeError?.message ?? err.message,
                 });
                 return cb(errors.InternalError);
             });
@@ -1361,17 +1349,19 @@ class MongoClientInterface {
         const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
         const masterKey = formatMasterKey(objName, params.vFormat);
 
-        const putObjectEntry = (ops, callback) => {
-            c.bulkWrite(ops, {
-                ordered: true,
-            })
+        const putObjectEntry = (ops: ClientBulkWriteModel<ObjectNamespaces>[], callback: ArsenalCallback<string>) => {
+            this.client
+                .bulkWrite<ObjectNamespaces>(ops, { ordered: true })
                 .then(() => callback(null, `{"versionId": "${objVal.versionId}"}`))
                 .catch(err => {
-                    if (err.code === MONGODB_DUPLICATE_KEY_ERROR) {
+                    // ordered: it stops at the first write error (0 = version, 1 = master)
+                    const bulkErrors = err instanceof MongoClientBulkWriteError ? err.writeErrors : undefined;
+                    const versionError = bulkErrors?.get(0);
+                    const writeError = versionError ?? bulkErrors?.get(1);
+                    if (writeError?.code === MONGODB_DUPLICATE_KEY_ERROR) {
                         // Failed condition turns the version upsert into an insert of an existing
-                        // _id (dup-key). index 0 = version op in the ordered bulkWrite, so it's
-                        // the version write that failed the condition.
-                        if (params.conditions && err.writeErrors?.[0]?.index === 0) {
+                        // _id (dup-key), on the version write.
+                        if (params.conditions && versionError) {
                             log.info('putObjectVerCase3: version condition not met, rejecting write', {
                                 versionKey,
                             });
@@ -1401,17 +1391,17 @@ class MongoClientInterface {
             }
         }
 
-        const versionOp: AnyBulkWriteOperation<ObjectMetastoreDocument> = {
-            updateOne: {
-                filter: versionFilter,
-                update: {
-                    $set: {
-                        _id: versionKey,
-                        value: objVal,
-                    },
+        const versionOp: ClientBulkWriteModel<ObjectNamespaces> = {
+            name: 'updateOne',
+            namespace: c.namespace,
+            filter: versionFilter,
+            update: {
+                $set: {
+                    _id: versionKey,
+                    value: objVal,
                 },
-                upsert: true,
             },
+            upsert: true,
         };
 
         // a master never holds a non-localized version, see Mongoclient.md
@@ -1428,7 +1418,7 @@ class MongoClientInterface {
                 const masterExists = docs.some(doc => doc._id === masterKey);
                 const versionExists = docs.some(doc => doc._id === versionKey);
                 // initiating array of operations with version creation/update
-                const ops: AnyBulkWriteOperation<ObjectMetastoreDocument>[] = [versionOp];
+                const ops: ClientBulkWriteModel<ObjectNamespaces>[] = [versionOp];
 
                 // existing versioned entry update.
                 // if master entry doesn't exist, skip upsert of master
@@ -1450,6 +1440,7 @@ class MongoClientInterface {
                 // in v0 the master gets updated, in v1 the master gets deleted if version is
                 // a delete marker or updated otherwise.
                 const masterOp = this.updateDeleteMaster(
+                    c.namespace,
                     objVal.isDeleteMarker || false,
                     params.vFormat,
                     filter,
@@ -1528,7 +1519,6 @@ class MongoClientInterface {
                     }
 
                     MongoUtils.serialize(mstObjVal);
-                    const ops: AnyBulkWriteOperation<ObjectMetastoreDocument>[] = [];
                     // filter to get master
                     const filter = {
                         _id: masterKey,
@@ -1556,23 +1546,23 @@ class MongoClientInterface {
                     // in v0 the master gets updated, in v1 the master gets deleted if version is
                     // a delete marker or updated otherwise.
                     const masterOp = this.updateDeleteMaster(
+                        c.namespace,
                         mstObjVal!.isDeleteMarker || false,
                         params.vFormat,
                         filter,
                         update,
                         true,
                     );
-                    ops.push(masterOp);
-                    return c
-                        .bulkWrite(ops, {
-                            ordered: true,
-                        })
+                    return this.client
+                        .bulkWrite<ObjectNamespaces>([masterOp], { ordered: true })
                         .then(() => cb(null, `{"versionId": "${objVal.versionId}"}`))
                         .catch(err => {
                             // we accept that the update fails if
                             // condition is not met, meaning that a more
                             // recent master was already in place
-                            if (err.code === MONGODB_DUPLICATE_KEY_ERROR) {
+                            const writeError =
+                                err instanceof MongoClientBulkWriteError ? err.writeErrors.get(0) : undefined;
+                            if (writeError?.code === MONGODB_DUPLICATE_KEY_ERROR) {
                                 return cb(null, `{"versionId": "${objVal.versionId}"}`);
                             }
                             log.error('putObjectVerCase4: error upserting master', { error: err.message });
