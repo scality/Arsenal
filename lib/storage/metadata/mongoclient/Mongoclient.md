@@ -222,6 +222,13 @@ concurrency between 2 clients then we are sure that the 2 groups of
 operations will be clearly decided in the oplog (the last writer will
 win).
 
+When `stampLastModified: true` is set, `putObjectVerCase1` sets
+`last-modified` on the supplied metadata to the timestamp in the generated
+version ID so it agrees with version listing order. This also applies when a
+retry generates a new ID. Without the option, or for null versions (`isNull`),
+the supplied date is preserved. Writes with versioning suspended and
+previously stored versions are unchanged.
+
 #### DeleteObject()
 
 This is probably the most complex case to manage because it involves a

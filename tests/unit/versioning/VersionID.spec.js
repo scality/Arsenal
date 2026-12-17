@@ -31,6 +31,10 @@ function generateRandomVIDs(count) {
 const count = 1000000;
 
 describe('test generating versionIds', () => {
+    it('should read the timestamp from a raw version ID', () => {
+        assert.strictEqual(VID.getTimestamp('98248620612400999999RG00001'), Date.UTC(2025, 6, 1, 14, 16, 27, 599));
+    });
+
     describe('invalid IDs', () => {
         // A client can use the CLI to send requests with arbitrary version IDs.
         // These IDs may contain invalid characters and should be handled gracefully.

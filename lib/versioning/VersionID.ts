@@ -188,6 +188,14 @@ export function generateVersionId(info: string, replicationGroupId: string): str
 }
 
 /**
+ * @param versionId - raw version ID returned by generateVersionId, before encoding
+ * @returns the version ID timestamp in milliseconds since the Unix epoch
+ */
+export function getTimestamp(versionId: string): number {
+    return MAX_TS - Number(versionId.slice(0, LENGTH_TS));
+}
+
+/**
  * Encode a versionId to obscure internal information contained
  * in a version ID.
  *
