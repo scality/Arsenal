@@ -2177,7 +2177,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                         assert.ifError(err);
                         client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
                             assert.ifError(err);
-                            assert.strictEqual(res.bucket, BucketInfo.fromObj(bucketInfo).serialize());
+                            assert.strictEqual(res.bucket.serialize(), BucketInfo.fromObj(bucketInfo).serialize());
                             next();
                         });
                     }),
@@ -2195,7 +2195,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                 next =>
                     client.getBucketAndObject(constants.usersBucket, key, {}, logger, (err, res) => {
                         assert.ifError(err);
-                        assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), constants.usersBucket);
+                        assert.strictEqual(res.bucket.getName(), constants.usersBucket);
                         assert.strictEqual(res.obj.key, key);
                         next();
                     }),
@@ -2265,7 +2265,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
             it('should return the bucket and the master version of the object', done => {
                 client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
                     assert.ifError(err);
-                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(res.bucket.getName(), bucketName);
                     assert.strictEqual(res.obj.key, objName);
                     assert.strictEqual(res.obj.versionId, versionId2);
                     done();
@@ -2316,7 +2316,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
             it('should return the bucket only when the object does not exist', done => {
                 client.getBucketAndObject(bucketName, 'non-existent-object', {}, logger, (err, res) => {
                     assert.ifError(err);
-                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(res.bucket.getName(), bucketName);
                     assert.strictEqual(res.obj, undefined);
                     done();
                 });
@@ -2325,7 +2325,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
             it('should return the requested version of the object', done => {
                 client.getBucketAndObject(bucketName, objName, { versionId: versionId1 }, logger, (err, res) => {
                     assert.ifError(err);
-                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(res.bucket.getName(), bucketName);
                     assert.strictEqual(res.obj.versionId, versionId1);
                     done();
                 });
@@ -2334,7 +2334,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
             it('should return the bucket only when the version does not exist', done => {
                 client.getBucketAndObject(bucketName, objName, { versionId: '1234567890' }, logger, (err, res) => {
                     assert.ifError(err);
-                    assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                    assert.strictEqual(res.bucket.getName(), bucketName);
                     assert.strictEqual(res.obj, undefined);
                     done();
                 });
@@ -2359,7 +2359,7 @@ describe('MongoClientInterface, getBucketAndObject', () => {
                     .then(() =>
                         client.getBucketAndObject(bucketName, objName, {}, logger, (err, res) => {
                             assert.ifError(err);
-                            assert.strictEqual(BucketInfo.deSerialize(res.bucket).getName(), bucketName);
+                            assert.strictEqual(res.bucket.getName(), bucketName);
                             assert.strictEqual(res.obj, undefined);
                             done();
                         }),

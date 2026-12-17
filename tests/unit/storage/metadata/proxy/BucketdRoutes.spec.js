@@ -1,6 +1,7 @@
 const assert = require('assert');
 const werelogs = require('werelogs');
 
+const BucketInfo = require('../../../../../lib/models/BucketInfo').default;
 const BucketdRoutes = require('../../../../../lib/storage/metadata/proxy/BucketdRoutes');
 
 const logger = new werelogs.Logger('BucketdRoutes', 'fatal', 'fatal');
@@ -26,6 +27,14 @@ describe('BucketdRoutes, getBucketAndObject', () => {
             assert.strictEqual(body.bucket, '{"name":"bucket"}');
             assert.strictEqual(typeof body.obj, 'string');
             assert.deepStrictEqual(JSON.parse(body.obj), obj);
+            done();
+        });
+    });
+
+    it('should serve the bucket serialized when the backend returns a BucketInfo', done => {
+        const bucket = new BucketInfo('bucket', 'owner', 'ownerDisplayName', new Date().toJSON());
+        getBucketAndObjectBody({ bucket }, body => {
+            assert.deepStrictEqual(body, { bucket: bucket.serialize() });
             done();
         });
     });

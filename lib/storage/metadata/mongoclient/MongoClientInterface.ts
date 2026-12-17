@@ -829,7 +829,7 @@ class MongoClientInterface {
         objName: string,
         params: ObjectMDOperationParams | null,
         log: werelogs.Logger,
-        cb: ArsenalCallback<{ bucket: string; obj?: ObjectMDData }>,
+        cb: ArsenalCallback<{ bucket: BucketInfo; obj?: ObjectMDData }>,
     ) {
         const m = this.getCollection<BucketMetastoreDocument>(METASTORE);
         m.aggregate<BucketMetastoreDocument & { obj: ObjectMetastoreDocument[] }>([
@@ -847,9 +847,9 @@ class MongoClientInterface {
                     // the metastore read gives us the vFormat for free
                     this.bucketVFormatCache.add(bucketName, vFormat);
 
-                    let bucket: string;
+                    let bucket: BucketInfo;
                     try {
-                        bucket = bucketInfoFromMetastoreDoc(doc).serialize();
+                        bucket = bucketInfoFromMetastoreDoc(doc);
                     } catch (err) {
                         // BucketInfo asserts on a malformed document: thrown from
                         // here, it would escape as an unhandled rejection

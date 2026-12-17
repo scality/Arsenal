@@ -111,6 +111,8 @@ describe('MetadataWrapper::raftSessionId propagation', () => {
     });
 
     describe('getBucketAndObjectMD', () => {
+        const testBucketInfo = BucketInfo.fromObj(testBucketMD);
+
         beforeEach(() => {
             // Create MetadataWrapper with mocked client
             metadataWrapper = new MetadataWrapper('mem', {}, null, logger);
@@ -120,12 +122,12 @@ describe('MetadataWrapper::raftSessionId propagation', () => {
 
         it('should propagate raftSessionId from backend', done => {
             mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
-                process.nextTick(() => callback(null, testObjectData, testRaftSessionId));
+                process.nextTick(() => callback(null, { bucket: testBucketInfo }, testRaftSessionId));
             });
 
             metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, (err, data, raftSessionId) => {
                 assert.ifError(err);
-                assert.deepStrictEqual(data, testObjectData);
+                assert.strictEqual(data.bucket, testBucketInfo);
                 assert.strictEqual(raftSessionId, testRaftSessionId);
                 done();
             });
@@ -133,47 +135,60 @@ describe('MetadataWrapper::raftSessionId propagation', () => {
 
         it('should work without raftSessionId', done => {
             mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
-                process.nextTick(() => callback(null, testObjectData, undefined));
+                process.nextTick(() => callback(null, { bucket: testBucketInfo }, undefined));
             });
 
             metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, (err, data, raftSessionId) => {
                 assert.ifError(err);
-                assert.deepStrictEqual(data, testObjectData);
+                assert.strictEqual(data.bucket, testBucketInfo);
                 assert.strictEqual(raftSessionId, undefined);
                 done();
             });
         });
 
-        it('should parse the object returned as a string', done => {
-            const bucketAndObject = { bucket: '{"name":"b"}', obj: JSON.stringify(testObjectData) };
+        it('should decode the bucket and object returned as strings', done => {
+            const bucketAndObject = { bucket: testBucketInfo.serialize(), obj: JSON.stringify(testObjectData) };
             mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
                 process.nextTick(() => callback(null, bucketAndObject, testRaftSessionId));
             });
 
             metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, (err, data, raftSessionId) => {
                 assert.ifError(err);
-                assert.deepStrictEqual(data, { bucket: bucketAndObject.bucket, obj: testObjectData });
+                assert(data.bucket instanceof BucketInfo);
+                assert.strictEqual(data.bucket.serialize(), testBucketInfo.serialize());
+                assert.deepStrictEqual(data.obj, testObjectData);
                 assert.strictEqual(raftSessionId, testRaftSessionId);
                 done();
             });
         });
 
-        it('should pass the object returned as an object through', done => {
-            const bucketAndObject = { bucket: '{"name":"b"}', obj: testObjectData };
+        it('should pass the bucket and object returned decoded through', done => {
             mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
-                process.nextTick(() => callback(null, bucketAndObject));
+                process.nextTick(() => callback(null, { bucket: testBucketInfo, obj: testObjectData }));
             });
 
             metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, (err, data) => {
                 assert.ifError(err);
+                assert.strictEqual(data.bucket, testBucketInfo);
                 assert.strictEqual(data.obj, testObjectData);
+                done();
+            });
+        });
+
+        it('should fail with InternalError when the bucket is not valid JSON', done => {
+            mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
+                process.nextTick(() => callback(null, { bucket: '{not json' }));
+            });
+
+            metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, err => {
+                assert(err?.is?.InternalError);
                 done();
             });
         });
 
         it('should fail with InternalError when the object is not valid JSON', done => {
             mockClient.getBucketAndObject.callsFake((bucket, obj, params, log, callback) => {
-                process.nextTick(() => callback(null, { bucket: '{}', obj: '{not json' }));
+                process.nextTick(() => callback(null, { bucket: testBucketInfo, obj: '{not json' }));
             });
 
             metadataWrapper.getBucketAndObjectMD(bucketName, objName, {}, mockLog, err => {
