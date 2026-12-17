@@ -14,7 +14,8 @@ const BucketInfo = require('../../../../../lib/models/BucketInfo').default;
 const MongoUtils = require('../../../../../lib/storage/metadata/mongoclient/utils');
 const ObjectMD = require('../../../../../lib/models/ObjectMD').default;
 const { BucketVersioningKeyFormat } = require('../../../../../lib/versioning/constants').VersioningConstants;
-const { formatMasterKey } = require('../../../../../lib/storage/metadata/mongoclient/utils');
+const { getTimestamp } = require('../../../../../lib/versioning/VersionID');
+const { formatMasterKey, formatVersionKey } = MongoUtils;
 const { promisify } = require('util');
 
 const dbName = 'metadata';
@@ -1041,6 +1042,82 @@ describe('MongoClientInterface, getUUID', () => {
             done();
         });
     });
+});
+
+describe('MongoClientInterface, putObjectVerCase1', () => {
+    const bucketName = 'test-bucket-putvercase1';
+    const key = 'object';
+    const vFormat = BucketVersioningKeyFormat.v1;
+    let client;
+    let sandbox;
+
+    beforeEach(async () => {
+        sandbox = sinon.createSandbox();
+        client = createClient();
+        await promisify(client.setup).call(client);
+        await promisify(createBucket)(client, bucketName, true);
+    });
+
+    afterEach(async () => {
+        sandbox.restore();
+        try {
+            await promisify(client.deleteBucket).call(client, bucketName, logger);
+        } finally {
+            await promisify(client.close).call(client);
+        }
+    });
+
+    it.each([
+        ['a new version without the option', false, false, false, false],
+        ['a new version with the option', false, true, false, true],
+        ['a new version after a duplicate-key retry', false, true, true, true],
+        ['a null version with the option', true, true, false, false],
+    ])(
+        'should store the expected LastModified for %s',
+        async (_label, isNull, stampLastModified, retry, shouldStamp) => {
+            const originalDate = '2000-01-01T00:00:00.000Z';
+            const objMD = new ObjectMD().setKey(key).setIsNull(isNull).setLastModified(originalDate);
+            const collection = client.getCollection(bucketName);
+            let retryTimestamp;
+            if (retry) {
+                const bulkWrite = client.client.bulkWrite.bind(client.client);
+                const timestamp = Date.UTC(2025, 0, 1);
+                retryTimestamp = timestamp + 1;
+                const clock = sandbox.stub(Date, 'now').returns(timestamp);
+                const duplicateKeyError = new MongoClientBulkWriteError({ message: 'write error' });
+                duplicateKeyError.writeErrors.set(0, { code: 11000, message: 'E11000 duplicate key error' });
+                const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').callsFake((...args) => {
+                    clock.restore();
+                    return bulkWrite(...args);
+                });
+                bulkWriteStub.onFirstCall().callsFake(() => {
+                    clock.returns(retryTimestamp);
+                    return Promise.reject(duplicateKeyError);
+                });
+            }
+
+            const result = await promisify(client.putObjectVerCase1).call(
+                client,
+                collection,
+                bucketName,
+                key,
+                objMD.getValue(),
+                { vFormat, stampLastModified },
+                logger,
+            );
+            const { versionId } = JSON.parse(result);
+            const timestamp = getTimestamp(versionId);
+            if (retry) {
+                assert.strictEqual(timestamp, retryTimestamp);
+            }
+            const expectedDate = shouldStamp ? new Date(timestamp).toISOString() : originalDate;
+            const version = await collection.findOne({ _id: formatVersionKey(key, versionId, vFormat) });
+            const master = await collection.findOne({ _id: formatMasterKey(key, vFormat) });
+            assert.strictEqual(version.value['last-modified'], expectedDate);
+            assert.strictEqual(master.value['last-modified'], expectedDate);
+            assert.strictEqual(objMD.getLastModified(), expectedDate);
+        },
+    );
 });
 
 describe('MongoClientInterface, putObjectVerCase2', () => {

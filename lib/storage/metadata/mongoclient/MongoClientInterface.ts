@@ -39,7 +39,7 @@ import {
 } from 'mongodb';
 import { v4 as uuidv4 } from 'uuid';
 
-import { generateVersionId } from '../../../versioning/VersionID';
+import { generateVersionId, getTimestamp } from '../../../versioning/VersionID';
 import * as listAlgos from '../../../algos/list/exportAlgos';
 import LRUCache from '../../../algos/cache/LRUCache';
 
@@ -241,6 +241,7 @@ export type ObjectMDOperationParams = {
     originOp: string;
     conditions: any;
     hideNonLocalizedVersions?: boolean;
+    stampLastModified?: boolean;
 };
 
 export type InternalListObjectParams = {
@@ -1161,6 +1162,9 @@ class MongoClientInterface {
     ) {
         const versionId = generateVersionId(this.instanceId, this.replicationGroupId);
         objVal.versionId = versionId;
+        if (params.stampLastModified && !objVal.isNull) {
+            objVal['last-modified'] = new Date(getTimestamp(versionId)).toISOString();
+        }
         const versionKey = formatVersionKey(objName, versionId, params.vFormat);
         const masterKey = formatMasterKey(objName, params.vFormat);
         // initiating array of operations with version creation
