@@ -44,6 +44,7 @@ import * as listAlgos from '../../../algos/list/exportAlgos';
 import LRUCache from '../../../algos/cache/LRUCache';
 
 import MongoReadStream from './readStream';
+import { countBucketsByApplication } from './bucketApplications';
 import * as MongoUtils from './utils';
 import Skip from '../../../algos/list/skip';
 import MergeStream from '../../../algos/stream/MergeStream';
@@ -245,6 +246,7 @@ export type ObjectMDStats = {
     locations?: any;
     buckets?: number;
     bucketWithQuotaCount?: number;
+    bucketsByApplication?: Record<string, number>;
     stalled: number;
 };
 
@@ -3201,6 +3203,7 @@ class MongoClientInterface {
                 results.bucketList = retBucketInfos;
                 results.buckets = bucketCount;
                 results.bucketWithQuotaCount = bucketWithQuotaCount;
+                results.bucketsByApplication = countBucketsByApplication(bucketInfos);
                 return cb(null, results);
             });
         });
