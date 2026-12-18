@@ -237,22 +237,29 @@ more robust to do so.
 
 ##### Deleting an Object when Versioning is Enabled
 
-This case is more complex since we have to deal with the 2 cases:
+This case is more complex since deleting the version the master holds
+requires a special flag called PHD (as PlaceHolDer) that indicates the
+master is no longer valid (with a new unique virtual version ID).
 
-Case 1: The caller asks for a deletion of a version which is not a master:
-This case is a straight-forward atomic delete.
+The master is not read beforehand: a single ordered bulkWrite() first
+updates the master, turning it into a PHD only if it holds the version or
+already is a PHD, and then physically deletes the version. The outcome of
+the master update tells the case:
 
-Case 2: The caller asks for a deletion of a version which is the master: In
-this case we need to create a special flag called PHD (as PlaceHolDer)
-that indicates the master is no longer valid (with a new unique
-virtual version ID). We force the ordering of operations in a
-bulkWrite() to first replace the master with the PHD flag and then
-physically delete the version. If the call fail in between we will be
+Case 1: The master holds another version: it is left untouched, and the
+version delete is all there is to do.
+
+Case 2: The master became a PHD. If the call fail in between we will be
 left with a master with a PHD flag. If the call succeeds we try to
 find if the master with the PHD flag is left alone in such case we
 delete it otherwise we trigger an asynchronous repair that will spawn
 after AYNC_REPAIR_TIMEOUT=15s that will reassign the master to the
 latest version.
+
+Case 3: The master is absent, as in v1 when the latest version is a delete
+marker. The deleted version may have been that delete marker: if the
+latest version left is older than the deleted one, and is not a delete
+marker in v1, a PHD master is created, to be repaired as in case 2.
 
 In all cases the physical deletion or the repair of the master are
 checked against the PHD flag AND the actual unique virtual version
@@ -362,9 +369,9 @@ the master, so it always ignores the non-localized versions, whatever the
 caller's view — the same definition the repair paths write. An object whose
 versions are all non-localized simply has no master, and `getObject` reports
 `NoSuchKey` rather than the non-localized version. Deleting a version follows
-the same definition: a version that is not the latest localized one cannot be
-the master, so it takes the non-master path, including when the object has no
-localized version left.
+the same definition: a master holding another version is left untouched, and
+an absent master is only restored when a localized version is left, so an
+object with no localized version left keeps no master.
 
 ### Writing a non-localized version
 

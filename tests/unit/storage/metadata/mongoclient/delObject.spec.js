@@ -22,7 +22,7 @@ const { makeOtelHelpers } = require('../otelMockHelpers');
 
 // What the mark-as-deleted operation ends up writing on `value`, whatever
 // order its stages are in.
-const markPipeline = ops => ops.find(op => Array.isArray(op.update)).update;
+const markPipeline = ops => ops.find(op => Array.isArray(op.update) && op.update.some(stage => stage.$unset)).update;
 const markedFields = ops =>
     Object.assign(
         {},
@@ -43,11 +43,12 @@ function deleteResult(overrides) {
 }
 
 // Per-operation results of the placeholder write followed by the version mark
-// and delete, as deleteObjectVerMaster sends them.
-function verMasterResult({ placeholder = { matchedCount: 1, didUpsert: false }, marked = 1, deleted = 1 } = {}) {
-    return Object.assign(deleteResult({ matchedCount: placeholder.matchedCount + marked, deletedCount: deleted }), {
+// and delete, as deleteObjectVer sends them. By default the master holds the
+// version, and becomes a placeholder.
+function verResult({ master = { matchedCount: 1, modifiedCount: 1 }, marked = 1, deleted = 1 } = {}) {
+    return Object.assign(deleteResult({ matchedCount: master.matchedCount + marked, deletedCount: deleted }), {
         updateResults: new Map([
-            [0, placeholder],
+            [0, master],
             [1, { matchedCount: marked }],
         ]),
         deleteResults: new Map([[2, { deletedCount: deleted }]]),
@@ -138,131 +139,15 @@ describe('MongoClientInterface:delObject', () => {
         });
     });
 
-    it('deleteObjectVer:: should fail when findOne fails', done => {
-        const collection = {
-            findOne: () => Promise.resolve(errors.InternalError),
-        };
-        client.deleteObjectVer(collection, 'example-bucket', 'example-object', {}, logger, err => {
-            assert(err.is.InternalError);
-            return done();
-        });
-    });
+    // The placeholder version id the batch writes, if the master holds the version.
+    const placeholderVersionId = ops =>
+        ops[0].update[0].$set.value.$cond[1].$mergeObjects.find(operand => typeof operand === 'object').versionId;
 
-    it('deleteObjectVer:: should fail when no key found', done => {
-        const collection = {
-            findOne: () => Promise.resolve(null),
-        };
-        sinon.stub(client, 'isLatestLocalizedVersion').callsFake((...args) => args[5](null, false));
-        sinon.stub(client, 'internalDeleteObject').callsArgWith(8, errors.NoSuchKey);
-        client.deleteObjectVer(collection, 'example-bucket', 'example-object', { versionId: '1234' }, logger, err => {
-            assert(err.is.NoSuchKey);
-            return done();
-        });
-    });
-
-    it('deleteObjectVer:: should call deleteObjectVerNotMaster when version is not the latest localized one', done => {
-        const collection = {
-            findOne: () => Promise.resolve(null),
-        };
-        sinon.stub(client, 'isLatestLocalizedVersion').callsFake((...args) => args[5](null, false));
-        const deleteObjectVerNotMaster = sinon.stub(client, 'deleteObjectVerNotMaster').callsArg(5);
-        const deleteObjectVerMaster = sinon.stub(client, 'deleteObjectVerMaster');
-        const params = { versionId: '1234' };
-        client.deleteObjectVer(collection, 'example-bucket', 'example-object', params, logger, err => {
-            assert.ifError(err);
-            assert(deleteObjectVerNotMaster.calledOnce);
-            assert(deleteObjectVerMaster.notCalled);
-            return done();
-        });
-    });
-
-    it('deleteObjectVer:: should call deleteObjectVerMaster when the version is the latest localized one', done => {
-        const collection = {
-            findOne: () => Promise.resolve(null),
-        };
-        sinon.stub(client, 'isLatestLocalizedVersion').callsFake((...args) => args[5](null, true));
-        const deleteObjectVerNotMaster = sinon.stub(client, 'deleteObjectVerNotMaster');
-        const deleteObjectVerMaster = sinon.stub(client, 'deleteObjectVerMaster').callsArg(5);
-        const params = { versionId: '1234' };
-        client.deleteObjectVer(collection, 'example-bucket', 'example-object', params, logger, err => {
-            assert.ifError(err);
-            assert(deleteObjectVerMaster.calledOnce);
-            assert(deleteObjectVerNotMaster.notCalled);
-            return done();
-        });
-    });
-
-    it('deleteObjectVer:: should call deleteObjectVerMaster when mst is phd', done => {
-        const mst = {
-            value: {
-                isPHD: true,
-            },
-        };
-        const collection = {
-            findOne: () => Promise.resolve(mst),
-        };
-        const deleteObjectVerMasterSpy = sinon.spy();
-        sinon.stub(client, 'deleteObjectVerMaster').callsFake((c, bucketName, objName, params, logs, next) => {
-            deleteObjectVerMasterSpy();
-            return next();
-        });
-        client.deleteObjectVer(collection, 'example-bucket', 'example-object', {}, logger, () => {
-            assert(deleteObjectVerMasterSpy.calledOnce);
-            return done();
-        });
-    });
-
-    it('deleteObjectVer:: should call deleteObjectVerMaster when version is last', done => {
-        const mst = {
-            value: {
-                versionId: '1234',
-            },
-        };
-        const collection = {
-            findOne: () => Promise.resolve(mst),
-        };
-        const deleteObjectVerMasterSpy = sinon.spy();
-        sinon.stub(client, 'deleteObjectVerMaster').callsFake((c, bucketName, objName, params, logs, next) => {
-            deleteObjectVerMasterSpy();
-            return next();
-        });
-        client.deleteObjectVer(collection, 'example-bucket', 'example-object', { versionId: '1234' }, logger, () => {
-            assert(deleteObjectVerMasterSpy.calledOnce);
-            return done();
-        });
-    });
-
-    it('deleteObjectVerNotMaster:: should fail when findOneAndDelete fails', done => {
-        sinon.stub(client, 'internalDeleteObject').callsArgWith(8, errors.InternalError);
-        client.deleteObjectVerNotMaster(null, 'example-bucket', 'example-object', {}, logger, err => {
-            assert(err.is.InternalError);
-            return done();
-        });
-    });
-
-    it('deleteObjectVerMaster:: should fail when deleteOrRepairPHD fails', done => {
-        stubBulkWrite(client, verMasterResult());
-        sinon.stub(client, 'deleteOrRepairPHD').callsFake((...args) => args[9](errors.InternalError));
-        client.deleteObjectVerMaster(collectionStub(), 'example-bucket', 'example-object', {}, logger, err => {
-            assert(err.is.InternalError);
-            return done();
-        });
-    });
-
-    it('deleteObjectVerMaster:: should not fail', done => {
-        stubBulkWrite(client, verMasterResult());
-        sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
-        client.deleteObjectVerMaster(collectionStub(), 'example-bucket', 'example-object', {}, logger, err => {
-            assert.deepStrictEqual(err, undefined);
-            return done();
-        });
-    });
-
-    it('deleteObjectVerMaster:: should write the placeholder then delete the version in one batch', done => {
-        const bulkWrite = stubBulkWrite(client, verMasterResult());
+    it('deleteObjectVer:: should write the placeholder then delete the version in one batch', done => {
+        const bulkWrite = stubBulkWrite(client, verResult());
         const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
         const collection = collectionStub();
-        client.deleteObjectVerMaster(collection, 'example-bucket', 'example-object', {}, logger, err => {
+        client.deleteObjectVer(collection, 'example-bucket', 'example-object', { versionId: '1234' }, logger, err => {
             assert.ifError(err);
             assert(bulkWrite.calledOnce);
             const [ops, options] = bulkWrite.args[0];
@@ -276,59 +161,212 @@ describe('MongoClientInterface:delObject', () => {
                 ],
             );
             assert(ops.every(o => o.namespace === collection.namespace));
-            const placeholder = ops[0];
-            assert.strictEqual(placeholder.upsert, true);
-            assert.strictEqual(placeholder.update.$set['value.isPHD'], true);
-            assert.strictEqual(placeholder.update.$set['value.deleted'], false);
+            // an absent master is not recreated by the batch
+            assert.strictEqual(ops[0].upsert, false);
             // the placeholder repaired later is the one written by the batch
-            assert.strictEqual(deleteOrRepairPHD.args[0][3].versionId, placeholder.update.$set['value.versionId']);
+            assert.strictEqual(deleteOrRepairPHD.args[0][3].versionId, placeholderVersionId(ops));
             // the version and the placeholder are marked with the same token
             assert.strictEqual(deleteOrRepairPHD.args[0][5], markedFields(ops).deleted);
             return done();
         });
     });
 
-    it('deleteObjectVerMaster:: should ignore a version not found despite the placeholder match', done => {
-        // the placeholder alone makes the aggregate matched count non-zero
-        stubBulkWrite(client, verMasterResult({ marked: 0, deleted: 0 }));
+    it('deleteObjectVer:: should only delete the version when the master holds another one', done => {
+        stubBulkWrite(client, verResult({ master: { matchedCount: 1, modifiedCount: 0 } }));
         const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
-        client.deleteObjectVerMaster(collectionStub(), 'example-bucket', 'example-object', {}, logger, err => {
+        const restoreAbsentMaster = sinon.stub(client, 'restoreAbsentMaster').callsArg(5);
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert.ifError(err);
+                assert(deleteOrRepairPHD.notCalled);
+                assert(restoreAbsentMaster.notCalled);
+                return done();
+            },
+        );
+    });
+
+    it('deleteObjectVer:: should fail when the version is not found behind another master', done => {
+        stubBulkWrite(client, verResult({ master: { matchedCount: 1, modifiedCount: 0 }, marked: 0, deleted: 0 }));
+        const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert(err.is.NoSuchKey);
+                assert(deleteOrRepairPHD.notCalled);
+                return done();
+            },
+        );
+    });
+
+    it('deleteObjectVer:: should ignore a version not found behind the placeholder', done => {
+        stubBulkWrite(client, verResult({ marked: 0, deleted: 0 }));
+        const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert.ifError(err);
+                assert(deleteOrRepairPHD.calledOnce);
+                return done();
+            },
+        );
+    });
+
+    it('deleteObjectVer:: should restore an absent master', done => {
+        stubBulkWrite(client, verResult({ master: { matchedCount: 0, modifiedCount: 0 } }));
+        const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
+        const restoreAbsentMaster = sinon.stub(client, 'restoreAbsentMaster').callsArg(5);
+        const params = { versionId: '1234' };
+        client.deleteObjectVer(collectionStub(), 'example-bucket', 'example-object', params, logger, err => {
             assert.ifError(err);
-            assert(deleteOrRepairPHD.calledOnce);
-            return done();
-        });
-    });
-
-    it('deleteObjectVerMaster:: should fail when the marked version was not deleted', done => {
-        stubBulkWrite(client, verMasterResult({ deleted: 0 }));
-        const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
-        client.deleteObjectVerMaster(collectionStub(), 'example-bucket', 'example-object', {}, logger, err => {
-            assert(err.is.InternalError);
             assert(deleteOrRepairPHD.notCalled);
+            assert(restoreAbsentMaster.calledOnce);
+            assert.strictEqual(restoreAbsentMaster.args[0][3], params);
             return done();
         });
     });
 
-    it('deleteObjectVerMaster:: should fail when the placeholder was not written', done => {
-        stubBulkWrite(client, verMasterResult({ placeholder: { matchedCount: 0, didUpsert: false } }));
+    it('deleteObjectVer:: should fail when neither the master nor the version is found', done => {
+        stubBulkWrite(client, verResult({ master: { matchedCount: 0, modifiedCount: 0 }, marked: 0, deleted: 0 }));
+        const restoreAbsentMaster = sinon.stub(client, 'restoreAbsentMaster').callsArg(5);
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert(err.is.NoSuchKey);
+                assert(restoreAbsentMaster.notCalled);
+                return done();
+            },
+        );
+    });
+
+    it('deleteObjectVer:: should fail when deleteOrRepairPHD fails', done => {
+        stubBulkWrite(client, verResult());
+        sinon.stub(client, 'deleteOrRepairPHD').callsFake((...args) => args[9](errors.InternalError));
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert(err.is.InternalError);
+                return done();
+            },
+        );
+    });
+
+    it('deleteObjectVer:: should fail when the marked version was not deleted', done => {
+        stubBulkWrite(client, verResult({ deleted: 0 }));
         const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
-        client.deleteObjectVerMaster(collectionStub(), 'example-bucket', 'example-object', {}, logger, err => {
-            assert(err.is.InternalError);
-            assert(deleteOrRepairPHD.notCalled);
-            return done();
-        });
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert(err.is.InternalError);
+                assert(deleteOrRepairPHD.notCalled);
+                return done();
+            },
+        );
     });
 
-    it('deleteObjectVerMaster:: should fail when the batch stops on a write error', done => {
+    it('deleteObjectVer:: should fail when the batch stops on a write error', done => {
         const error = new Error('Mongo client ordered bulk write encountered a write error.');
         error.writeErrors = new Map([[1, { code: 2, message: 'mark failed' }]]);
-        error.partialResult = verMasterResult({ marked: 0, deleted: 0 });
+        error.partialResult = verResult({ marked: 0, deleted: 0 });
         stubBulkWrite(client, () => Promise.reject(error));
         const deleteOrRepairPHD = sinon.stub(client, 'deleteOrRepairPHD').callsArg(9);
-        client.deleteObjectVerMaster(collectionStub(), 'example-bucket', 'example-object', {}, logger, err => {
-            assert(err.is.InternalError);
-            assert(deleteOrRepairPHD.notCalled);
-            return done();
+        client.deleteObjectVer(
+            collectionStub(),
+            'example-bucket',
+            'example-object',
+            { versionId: '1234' },
+            logger,
+            err => {
+                assert(err.is.InternalError);
+                assert(deleteOrRepairPHD.notCalled);
+                return done();
+            },
+        );
+    });
+
+    describe('restoreAbsentMaster', () => {
+        const restore = (latest, vFormat = 'v1', upsertedCount = 1) => {
+            const collection = { updateOne: sinon.stub().resolves({ upsertedCount }) };
+            sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](...latest));
+            const asyncRepair = sinon.stub(client, 'asyncRepair');
+            const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+            return new Promise((resolve, reject) =>
+                client.restoreAbsentMaster(
+                    collection,
+                    'example-bucket',
+                    'example-object',
+                    { versionId: '1234', vFormat },
+                    logger,
+                    err => {
+                        if (err) {
+                            return reject(err);
+                        }
+                        clock.tick(15000);
+                        return resolve({ updateOne: collection.updateOne, asyncRepair });
+                    },
+                ),
+            );
+        };
+
+        it('should leave the master absent when no version is left', async () => {
+            const { updateOne } = await restore([errors.NoSuchKey]);
+            assert(updateOne.notCalled);
+        });
+
+        it('should leave the master absent when a newer version is left', async () => {
+            const { updateOne } = await restore([null, { versionId: '1233' }]);
+            assert(updateOne.notCalled);
+        });
+
+        it('should leave the master absent when a delete marker is now the latest version in v1', async () => {
+            const { updateOne } = await restore([null, { versionId: '1235', isDeleteMarker: true }]);
+            assert(updateOne.notCalled);
+        });
+
+        it('should restore the master of a delete marker now the latest version in v0', async () => {
+            const { updateOne } = await restore([null, { versionId: '1235', isDeleteMarker: true }], 'v0');
+            assert(updateOne.calledOnce);
+        });
+
+        it('should write a placeholder to repair when an older version is now the latest one', async () => {
+            const { updateOne, asyncRepair } = await restore([null, { versionId: '1235' }]);
+            assert(updateOne.calledOnce);
+            const [filter, update, options] = updateOne.args[0];
+            assert.deepStrictEqual(filter, { _id: 'example-master-key' });
+            assert.deepStrictEqual(options, { upsert: true });
+            assert.strictEqual(update.$setOnInsert['value.isPHD'], true);
+            assert(asyncRepair.calledOnce);
+            assert.strictEqual(asyncRepair.args[0][3].versionId, update.$setOnInsert['value.versionId']);
+        });
+
+        it('should not repair a master put in the meantime', async () => {
+            const { updateOne, asyncRepair } = await restore([null, { versionId: '1235' }], 'v1', 0);
+            assert(updateOne.calledOnce);
+            assert(asyncRepair.notCalled);
         });
     });
 
@@ -576,14 +614,14 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
     const recordMarks = written =>
         stubBulkWrite(client, (ops, options) => {
             written.push(markedFields(ops));
-            return Promise.resolve(options.verboseResults ? verMasterResult() : deleteResult());
+            return Promise.resolve(options.verboseResults ? verResult() : deleteResult());
         });
 
-    it('deleteObjectVerMaster:: stamps both deletes with the caller originOp', done => {
+    it('deleteObjectVer:: stamps both deletes with the caller originOp', done => {
         const written = [];
         recordMarks(written);
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.NoSuchKey));
-        client.deleteObjectVerMaster(
+        client.deleteObjectVer(
             collection,
             'bucket',
             'example',
@@ -601,28 +639,21 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
         );
     });
 
-    it('deleteObjectVerMaster:: marks the version and the placeholder with the same token', done => {
+    it('deleteObjectVer:: marks the version and the placeholder with the same token', done => {
         const written = [];
         recordMarks(written);
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.NoSuchKey));
-        client.deleteObjectVerMaster(
-            collection,
-            'bucket',
-            'example',
-            { versionId: '1234', vFormat: 'v0' },
-            logger,
-            err => {
-                assert.ifError(err);
-                assert.strictEqual(written.length, 2);
-                // consumers pair the two delete events by comparing their values
-                assert.ok(written[0].deleted);
-                assert.strictEqual(written[1].deleted, written[0].deleted);
-                done();
-            },
-        );
+        client.deleteObjectVer(collection, 'bucket', 'example', { versionId: '1234', vFormat: 'v0' }, logger, err => {
+            assert.ifError(err);
+            assert.strictEqual(written.length, 2);
+            // consumers pair the two delete events by comparing their values
+            assert.ok(written[0].deleted);
+            assert.strictEqual(written[1].deleted, written[0].deleted);
+            done();
+        });
     });
 
-    it("deleteObjectVerMaster:: repairs the master with the promoted version's originOp", done => {
+    it("deleteObjectVer:: repairs the master with the promoted version's originOp", done => {
         const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
         const written = [];
         recordMarks(written);
@@ -636,7 +667,7 @@ describe('MongoClientInterface:internalDeleteObject trace-context plumbing', () 
             .callsFake((...args) =>
                 args[4](null, { key: 'example', versionId: '1233', originOp: 's3:ObjectCreated:Put' }),
             );
-        client.deleteObjectVerMaster(
+        client.deleteObjectVer(
             collection,
             'bucket',
             'example',
