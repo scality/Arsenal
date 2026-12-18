@@ -57,6 +57,7 @@ describe('BucketClientInterface', () => {
         mockRESTClient = {
             getBucketAttributes: sandbox.stub(),
             getBucketAndObject: sandbox.stub(),
+            putObject: sandbox.stub(),
         };
 
         // Mock the bucketclient module to return our mock REST client
@@ -166,12 +167,26 @@ describe('BucketClientInterface', () => {
         });
     });
 
+    it('should forward stampLastModified to bucketd', () => {
+        const value = { 'last-modified': '2025-01-01T00:00:00.000Z' };
+        const params = { versioning: true, stampLastModified: true };
+        const cb = sandbox.stub();
+
+        bucketClient.putObject(bucketName, objName, value, params, mockLog, cb);
+
+        sinon.assert.calledOnceWithExactly(
+            mockRESTClient.putObject,
+            bucketName,
+            objName,
+            JSON.stringify(value),
+            'test-uid',
+            cb,
+            { versioning: true, stampLastModified: true },
+        );
+    });
+
     describe('abortMPU', () => {
         const replayId = 'test-upload-id';
-
-        beforeEach(() => {
-            mockRESTClient.putObject = sandbox.stub();
-        });
 
         it('should send an empty object PUT with isAbort and replayId to bucketd', done => {
             mockRESTClient.putObject.callsFake((bucket, key, value, uids, callback) => {
