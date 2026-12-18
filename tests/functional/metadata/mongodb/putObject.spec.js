@@ -4,6 +4,7 @@ const { promisify } = require('util');
 const sinon = require('sinon');
 const werelogs = require('werelogs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
+const { Server } = require('mongodb/lib/sdam/server');
 const { errors, versioning } = require('../../../../index');
 const logger = new werelogs.Logger('MongoClientInterface', 'debug', 'debug');
 const BucketInfo = require('../../../../lib/models/BucketInfo').default;
@@ -475,6 +476,47 @@ describe('MongoClientInterface:metadata.putObjectMD', () => {
                         done();
                     },
                 );
+            });
+
+            it(`should keep a newer master when an older version is put ${variation.it}`, async () => {
+                const put = promisify(metadata.putObjectMD).bind(metadata);
+                const params = { versioning: true, versionId: null, repairMaster: null };
+                const masterKey = variation.vFormat === 'v0' ? OBJECT_NAME : `\x7fM${OBJECT_NAME}`;
+                const newer = JSON.parse(await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME }, params, logger));
+                // a version generated before the master was written, but sent after it
+                const olderVersionId = `${newer.versionId}0`;
+                sinon.stub(VersionID, 'generateVersionId').returns(olderVersionId);
+
+                const older = JSON.parse(await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME }, params, logger));
+
+                assert.strictEqual(older.versionId, olderVersionId);
+                const master = await collection.findOne({ _id: masterKey });
+                assert.strictEqual(master.value.versionId, newer.versionId);
+                const version = await collection.findOne({
+                    _id: formatVersionKey(OBJECT_NAME, olderVersionId, variation.vFormat),
+                });
+                assert(version, 'the older version should be written');
+            });
+
+            [false, true].forEach(isDeleteMarker => {
+                it(`should write the ${isDeleteMarker ? 'delete marker' : 'version'} and master in one command ${
+                    variation.it
+                }`, async () => {
+                    const put = promisify(metadata.putObjectMD).bind(metadata);
+                    const params = { versioning: true, versionId: null, repairMaster: null };
+                    await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME }, params, logger);
+                    // every write command reaching the server
+                    const command = sinon.spy(Server.prototype, 'command');
+
+                    await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME, isDeleteMarker }, params, logger);
+
+                    const writes = command.args
+                        .map(([operation]) => operation.commandName)
+                        .filter(name => ['insert', 'update', 'delete', 'bulkWrite'].includes(name));
+                    assert.deepStrictEqual(writes, ['bulkWrite']);
+                    const masterDeleted = isDeleteMarker && variation.vFormat === 'v1';
+                    assert.strictEqual(await collection.countDocuments(), masterDeleted ? 2 : 3);
+                });
             });
 
             itOnlyInV1(`Should delete master when last version is delete marker ${variation.it}`, done => {

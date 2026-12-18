@@ -17,6 +17,7 @@ const werelogs = require('werelogs');
 const logger = new werelogs.Logger('MongoClientInterface', 'debug', 'debug');
 const errors = require('../../../../../lib/errors').default;
 const sinon = require('sinon');
+const { MongoClientBulkWriteError } = require('mongodb');
 const MongoClientInterface = require('../../../../../lib/storage/metadata/mongoclient/MongoClientInterface');
 const utils = require('../../../../../lib/storage/metadata/mongoclient/utils');
 const { createClient, createBucket } = require('./MongoClientInterface.spec');
@@ -36,6 +37,15 @@ const markedFields = ops =>
         ),
     );
 const unsetFields = ops => markPipeline(ops).flatMap(stage => stage.$unset || []);
+
+// What an ordered client-level bulkWrite throws when the operation at `index` fails
+function bulkWriteError(index, code = 11000) {
+    const err = new MongoClientBulkWriteError({
+        message: 'Mongo client ordered bulk write encountered a write error.',
+    });
+    err.writeErrors.set(index, { code, message: 'E11000 duplicate key error' });
+    return err;
+}
 
 const log = new DummyRequestLogger();
 const otel = makeOtelHelpers({
@@ -268,25 +278,13 @@ describe('MongoClientInterface:putObjectVerCase1 race condition error handling',
             .setContentLength(100)
             .setLastModified(new Date());
 
-        // Create error with writeErrors indicating failure on first operation (index 0)
-        const versionError = new Error('Duplicate key error');
-        versionError.code = 11000;
-        // Simulate MongoDB's error structure with writeErrors
-        versionError.writeErrors = [
-            {
-                index: 0, // First operation (version creation)
-                code: 11000,
-                errmsg: 'E11000 duplicate key error',
-            },
-        ];
-
         // Create a spy to track if putObjectVerCase1 is called with isRetry=true
         // This is a more reliable way to check the retry mechanism
         const putObjectVerCase1Spy = sandbox.spy(client, 'putObjectVerCase1');
 
-        // Stub bulkWrite to simulate failure on first operation
-        const bulkWriteStub = sandbox.stub(collection, 'bulkWrite');
-        bulkWriteStub.onFirstCall().rejects(versionError);
+        // Stub bulkWrite to simulate failure on first operation (version creation)
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite');
+        bulkWriteStub.onFirstCall().rejects(bulkWriteError(0));
         bulkWriteStub.onSecondCall().resolves({});
 
         const params = {
@@ -318,26 +316,8 @@ describe('MongoClientInterface:putObjectVerCase1 race condition error handling',
             .setContentLength(100)
             .setLastModified(new Date());
 
-        // Create error with writeErrors indicating failure on second operation (index 1)
-        const masterError = new Error('Duplicate key error');
-        masterError.code = 11000;
-        // Simulate MongoDB's error structure with writeErrors
-        masterError.writeErrors = [
-            {
-                index: 1, // Second operation (master update)
-                code: 11000,
-                errmsg: 'E11000 duplicate key error',
-            },
-        ];
-
-        // Add result info showing one operation succeeded
-        masterError.result = {
-            upsertedCount: 1, // The version was successfully upserted
-            ok: 1,
-        };
-
-        // Stub bulkWrite to simulate failure on second operation
-        const bulkWriteStub = sandbox.stub(collection, 'bulkWrite').rejects(masterError);
+        // Stub bulkWrite to simulate failure on second operation (master update)
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').rejects(bulkWriteError(1));
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -364,21 +344,11 @@ describe('MongoClientInterface:putObjectVerCase1 race condition error handling',
             .setContentLength(100)
             .setLastModified(new Date());
 
-        const versionError = new Error('Duplicate key error');
-        versionError.code = 11000;
-        versionError.writeErrors = [
-            {
-                index: 0,
-                code: 11000,
-                errmsg: 'E11000 duplicate key error',
-            },
-        ];
-
         const putObjectVerCase1Spy = sandbox.spy(client, 'putObjectVerCase1');
 
         // Stub bulkWrite to always fail with the same error
         // This simulates both the first attempt and the retry failing with the same error
-        const bulkWriteStub = sandbox.stub(collection, 'bulkWrite').rejects(versionError);
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').rejects(bulkWriteError(0));
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -407,7 +377,7 @@ describe('MongoClientInterface:putObjectVerCase1 race condition error handling',
             .setContentLength(100)
             .setLastModified(new Date());
 
-        const bulkWriteStub = sandbox.stub(collection, 'bulkWrite').resolves({});
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').resolves({});
 
         const params = {
             vFormat: BucketVersioningKeyFormat.v1,
@@ -423,6 +393,89 @@ describe('MongoClientInterface:putObjectVerCase1 race condition error handling',
             assert(result.includes('versionId'), 'Expected versionId in result');
             assert(bulkWriteStub.calledOnce, 'Expected bulkWrite to be called once');
             done();
+        });
+    });
+
+    it('should fail on a non duplicate-key error on the master operation', done => {
+        const objMD = new ObjectMD().setKey('test-object').setDataStoreName('us-east-1');
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').rejects(bulkWriteError(1, 2));
+        const params = { vFormat: BucketVersioningKeyFormat.v1 };
+
+        client.putObjectVerCase1(collection, bucketName, 'test-object', objMD.getValue(), params, logger, err => {
+            assert(err?.is.InternalError, 'Expected InternalError');
+            assert(bulkWriteStub.calledOnce, 'Expected no retry');
+            done();
+        });
+    });
+
+    it('should fail without retrying on an error that is not a write error', done => {
+        const objMD = new ObjectMD().setKey('test-object').setDataStoreName('us-east-1');
+        const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').rejects(new Error('network error'));
+        const params = { vFormat: BucketVersioningKeyFormat.v1 };
+
+        client.putObjectVerCase1(collection, bucketName, 'test-object', objMD.getValue(), params, logger, err => {
+            assert(err?.is.InternalError, 'Expected InternalError');
+            assert(bulkWriteStub.calledOnce, 'Expected no retry');
+            done();
+        });
+    });
+
+    [BucketVersioningKeyFormat.v0, BucketVersioningKeyFormat.v1].forEach(vFormat => {
+        it(`should write the version then the master in one ordered batch (${vFormat})`, done => {
+            const objMD = new ObjectMD().setKey('test-object').setDataStoreName('us-east-1');
+            const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').resolves({});
+
+            client.putObjectVerCase1(
+                collection,
+                bucketName,
+                'test-object',
+                objMD.getValue(),
+                { vFormat },
+                logger,
+                err => {
+                    assert.ifError(err);
+                    assert(bulkWriteStub.calledOnce);
+                    const [ops, options] = bulkWriteStub.args[0];
+                    assert.deepStrictEqual(options, { ordered: true });
+                    assert.deepStrictEqual(
+                        ops.map(op => op.name),
+                        ['insertOne', 'updateOne'],
+                    );
+                    assert(ops.every(op => op.namespace === collection.namespace));
+                    const versionId = ops[0].document.value.versionId;
+                    assert.strictEqual(ops[1].upsert, true);
+                    assert.strictEqual(ops[1].update.$set.value.versionId, versionId);
+                    done();
+                },
+            );
+        });
+    });
+
+    [
+        [BucketVersioningKeyFormat.v0, 'updateOne'],
+        [BucketVersioningKeyFormat.v1, 'deleteOne'],
+    ].forEach(([vFormat, masterOp]) => {
+        it(`should ${masterOp.slice(0, 6)} the master after a delete marker in the same batch (${vFormat})`, done => {
+            const objMD = new ObjectMD().setKey('test-object').setDataStoreName('us-east-1').setIsDeleteMarker(true);
+            const bulkWriteStub = sandbox.stub(client.client, 'bulkWrite').resolves({});
+
+            client.putObjectVerCase1(
+                collection,
+                bucketName,
+                'test-object',
+                objMD.getValue(),
+                { vFormat },
+                logger,
+                err => {
+                    assert.ifError(err);
+                    assert(bulkWriteStub.calledOnce);
+                    assert.deepStrictEqual(
+                        bulkWriteStub.args[0][0].map(op => op.name),
+                        ['insertOne', masterOp],
+                    );
+                    done();
+                },
+            );
         });
     });
 });
@@ -469,6 +522,8 @@ describe('MongoClientInterface:putObjectVerCase2', () => {
 
 describe('MongoClientInterface:putObjectVerCase3', () => {
     let client;
+    let bulkWrite;
+    const namespace = 'metadata.example-bucket';
 
     beforeAll(done => {
         client = new MongoClientInterface({});
@@ -478,6 +533,8 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     beforeEach(done => {
         sinon.stub(utils, 'formatMasterKey').callsFake(() => 'example-master-key');
         sinon.stub(utils, 'formatVersionKey').callsFake(() => 'example-version-key');
+        bulkWrite = sinon.stub().resolves({});
+        client.client = { bulkWrite };
         return done();
     });
 
@@ -501,7 +558,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     }
 
     it('should look up master and version existence in a single indexed query', async () => {
-        const collection = { find: existing('example-master-key'), bulkWrite: sinon.stub().resolves({}) };
+        const collection = { namespace, find: existing('example-master-key') };
         await run(collection);
         sinon.assert.calledOnceWithExactly(
             collection.find,
@@ -511,69 +568,64 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     });
 
     it('should update the master only if it still holds this version when the master exists', async () => {
-        const collection = { find: existing('example-master-key'), bulkWrite: sinon.stub().resolves({}) };
-        await run(collection);
-        const ops = collection.bulkWrite.firstCall.args[0];
+        await run({ namespace, find: existing('example-master-key') });
+        const [ops, options] = bulkWrite.firstCall.args;
+        assert.deepStrictEqual(options, { ordered: true });
         assert.strictEqual(ops.length, 2);
-        assert.strictEqual(ops[0].updateOne.filter._id, 'example-version-key');
-        assert.deepStrictEqual(ops[1].updateOne.filter, { '_id': 'example-master-key', 'value.versionId': '1234' });
-        assert.strictEqual(ops[1].updateOne.upsert, false);
+        assert(ops.every(op => op.name === 'updateOne' && op.namespace === namespace));
+        assert.strictEqual(ops[0].filter._id, 'example-version-key');
+        assert.deepStrictEqual(ops[1].filter, { '_id': 'example-master-key', 'value.versionId': '1234' });
+        assert.strictEqual(ops[1].upsert, false);
     });
 
     it('should update the master the same way when both master and version exist', async () => {
-        const collection = {
-            find: existing('example-master-key', 'example-version-key'),
-            bulkWrite: sinon.stub().resolves({}),
-        };
-        await run(collection);
-        const ops = collection.bulkWrite.firstCall.args[0];
+        await run({ namespace, find: existing('example-master-key', 'example-version-key') });
+        const ops = bulkWrite.firstCall.args[0];
         assert.strictEqual(ops.length, 2);
-        assert.strictEqual(ops[1].updateOne.upsert, false);
+        assert.strictEqual(ops[1].upsert, false);
     });
 
     it('should delete the v1 master when writing a delete marker it holds', async () => {
-        const collection = { find: existing('example-master-key'), bulkWrite: sinon.stub().resolves({}) };
-        await run(collection, { versionId: '1234', isDeleteMarker: true }, { versionId: '1234', vFormat: 'v1' });
-        const ops = collection.bulkWrite.firstCall.args[0];
+        await run(
+            { namespace, find: existing('example-master-key') },
+            { versionId: '1234', isDeleteMarker: true },
+            { versionId: '1234', vFormat: 'v1' },
+        );
+        const ops = bulkWrite.firstCall.args[0];
         assert.deepStrictEqual(ops[1], {
-            deleteOne: { filter: { '_id': 'example-master-key', 'value.versionId': '1234' } },
+            name: 'deleteOne',
+            namespace,
+            filter: { '_id': 'example-master-key', 'value.versionId': '1234' },
         });
     });
 
     it('should update an existing version alone when the master is missing', async () => {
-        const collection = { find: existing('example-version-key'), bulkWrite: sinon.stub().resolves({}) };
-        await run(collection);
-        const ops = collection.bulkWrite.firstCall.args[0];
+        await run({ namespace, find: existing('example-version-key') });
+        const ops = bulkWrite.firstCall.args[0];
         assert.strictEqual(ops.length, 1);
-        assert.strictEqual(ops[0].updateOne.filter._id, 'example-version-key');
+        assert.strictEqual(ops[0].filter._id, 'example-version-key');
     });
 
     it('should upsert the master when neither master nor version exist', async () => {
-        const collection = { find: existing(), bulkWrite: sinon.stub().resolves({}) };
-        await run(collection);
-        const ops = collection.bulkWrite.firstCall.args[0];
+        await run({ namespace, find: existing() });
+        const ops = bulkWrite.firstCall.args[0];
         assert.strictEqual(ops.length, 2);
-        assert.deepStrictEqual(ops[1].updateOne.filter, { '_id': 'example-master-key', 'value.versionId': '1234' });
-        assert.strictEqual(ops[1].updateOne.upsert, true);
+        assert.deepStrictEqual(ops[1].filter, { '_id': 'example-master-key', 'value.versionId': '1234' });
+        assert.strictEqual(ops[1].upsert, true);
     });
 
     it('should throw InternalError when the existence lookup fails', done => {
-        const collection = {
-            find: () => ({ toArray: () => Promise.reject(errors.InternalError) }),
-            bulkWrite: sinon.stub().resolves({}),
-        };
+        const collection = { namespace, find: () => ({ toArray: () => Promise.reject(errors.InternalError) }) };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
-            sinon.assert.notCalled(collection.bulkWrite);
+            sinon.assert.notCalled(bulkWrite);
             return done();
         });
     });
 
     it('should throw NoSuchVersion when bulkWrite fails', done => {
-        const collection = {
-            find: existing('example-master-key'),
-            bulkWrite: () => Promise.reject(errors.InternalError),
-        };
+        bulkWrite.rejects(errors.InternalError);
+        const collection = { namespace, find: existing('example-master-key') };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.deepStrictEqual(err, errors.NoSuchVersion);
             return done();
@@ -581,13 +633,8 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     });
 
     it('should throw internalError when error code 11000', done => {
-        const error = {
-            code: 11000,
-        };
-        const collection = {
-            find: existing('example-master-key'),
-            bulkWrite: () => Promise.reject(error),
-        };
+        bulkWrite.rejects(bulkWriteError(0));
+        const collection = { namespace, find: existing('example-master-key') };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
             return done();
@@ -595,10 +642,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     });
 
     it('should return versionId', done => {
-        const collection = {
-            find: existing('example-master-key'),
-            bulkWrite: () => Promise.resolve(),
-        };
+        const collection = { namespace, find: existing('example-master-key') };
         client.putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, {}, logger, (err, res) => {
             assert.deepStrictEqual(err, null);
             assert(res.includes('{"versionId": '));
@@ -607,18 +651,11 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     });
 
     it('should apply params.conditions to the version filter', async () => {
-        let capturedOps;
-        const collection = {
-            find: existing('example-master-key'),
-            bulkWrite: ops => {
-                capturedOps = ops;
-                return Promise.resolve();
-            },
-        };
+        const collection = { namespace, find: existing('example-master-key') };
         const params = { conditions: { number: { $gt: 42 }, string: 'forty-two' } };
         const putObjectVerCase3 = promisify(client.putObjectVerCase3.bind(client));
         await putObjectVerCase3(collection, 'example-bucket', 'example-object', {}, params, logger);
-        assert.deepStrictEqual(capturedOps[0].updateOne.filter, {
+        assert.deepStrictEqual(bulkWrite.firstCall.args[0][0].filter, {
             '_id': 'example-version-key',
             'value.number': { $gt: 42 },
             'value.string': 'forty-two',
@@ -626,11 +663,8 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     });
 
     it('should return PreconditionFailed when the existing version does not satisfy params.conditions', async () => {
-        const error = { code: 11000, writeErrors: [{ index: 0 }] };
-        const collection = {
-            find: existing('example-master-key'),
-            bulkWrite: () => Promise.reject(error),
-        };
+        bulkWrite.rejects(bulkWriteError(0));
+        const collection = { namespace, find: existing('example-master-key') };
         const params = { conditions: { number: { $gt: 42 } } };
         const putObjectVerCase3 = promisify(client.putObjectVerCase3.bind(client));
         await assert.rejects(
@@ -640,11 +674,8 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
     });
 
     it('should return a retryable InternalError when the master op races, even with params.conditions', async () => {
-        const error = { code: 11000, writeErrors: [{ index: 1 }] };
-        const collection = {
-            find: existing('example-master-key'),
-            bulkWrite: () => Promise.reject(error),
-        };
+        bulkWrite.rejects(bulkWriteError(1));
+        const collection = { namespace, find: existing('example-master-key') };
         const params = { conditions: { number: { $gt: 42 } } };
         const putObjectVerCase3 = promisify(client.putObjectVerCase3.bind(client));
         await assert.rejects(
@@ -656,6 +687,7 @@ describe('MongoClientInterface:putObjectVerCase3', () => {
 
 describe('MongoClientInterface:putObjectVerCase4', () => {
     let client;
+    let bulkWrite;
 
     beforeAll(done => {
         client = new MongoClientInterface({});
@@ -665,6 +697,8 @@ describe('MongoClientInterface:putObjectVerCase4', () => {
     beforeEach(done => {
         sinon.stub(utils, 'formatMasterKey').callsFake(() => 'example-master-key');
         sinon.stub(utils, 'formatVersionKey').callsFake(() => 'example-version-key');
+        bulkWrite = sinon.stub().resolves({});
+        client.client = { bulkWrite };
         return done();
     });
 
@@ -675,10 +709,24 @@ describe('MongoClientInterface:putObjectVerCase4', () => {
 
     it('should return versionId', done => {
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](null, {}));
-        const collection = {
-            updateOne: () => Promise.resolve(),
-            bulkWrite: () => Promise.resolve({}),
-        };
+        const collection = { namespace: 'metadata.example-bucket', updateOne: () => Promise.resolve() };
+        client.putObjectVerCase4(collection, 'example-bucket', 'example-object', {}, {}, logger, (err, res) => {
+            assert.deepStrictEqual(err, null);
+            assert(res.includes('{"versionId": '));
+            const [ops, options] = bulkWrite.firstCall.args;
+            assert.deepStrictEqual(options, { ordered: true });
+            assert.deepStrictEqual(
+                ops.map(op => [op.name, op.namespace, op.filter._id]),
+                [['updateOne', 'metadata.example-bucket', 'example-master-key']],
+            );
+            return done();
+        });
+    });
+
+    it('should succeed when a newer master prevents the master update', done => {
+        sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](null, {}));
+        bulkWrite.rejects(bulkWriteError(0));
+        const collection = { updateOne: () => Promise.resolve() };
         client.putObjectVerCase4(collection, 'example-bucket', 'example-object', {}, {}, logger, (err, res) => {
             assert.deepStrictEqual(err, null);
             assert(res.includes('{"versionId": '));
@@ -686,24 +734,29 @@ describe('MongoClientInterface:putObjectVerCase4', () => {
         });
     });
 
-    it('should fail when update fails', done => {
+    it('should fail when the master update fails', done => {
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](null, {}));
-        const collection = {
-            updateOne: () => Promise.reject(errors.InternalError),
-            bulkWrite: () => Promise.reject(errors.InternalError),
-        };
+        bulkWrite.rejects(new Error('network error'));
+        const collection = { updateOne: () => Promise.resolve() };
         client.putObjectVerCase4(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
             return done();
         });
     });
 
+    it('should fail when update fails', done => {
+        sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](null, {}));
+        const collection = { updateOne: () => Promise.reject(errors.InternalError) };
+        client.putObjectVerCase4(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
+            assert.deepStrictEqual(err, errors.InternalError);
+            sinon.assert.notCalled(bulkWrite);
+            return done();
+        });
+    });
+
     it('should fail when getLatestVersion fails', done => {
         sinon.stub(client, 'getLatestVersion').callsFake((...args) => args[4](errors.InternalError));
-        const collection = {
-            updateOne: () => Promise.resolve(),
-            bulkWrite: () => Promise.resolve(),
-        };
+        const collection = { updateOne: () => Promise.resolve() };
         client.putObjectVerCase4(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.deepStrictEqual(err, errors.InternalError);
             return done();
@@ -717,13 +770,10 @@ describe('MongoClientInterface:putObjectVerCase4', () => {
             .callsFake((...args) =>
                 args[4](null, { versionId: '1234', traceContext: { traceparent: 'version-trace' } }),
             );
-        const collection = {
-            updateOne: () => Promise.resolve(),
-            bulkWrite: sinon.stub().resolves({}),
-        };
+        const collection = { updateOne: () => Promise.resolve() };
         client.putObjectVerCase4(collection, 'example-bucket', 'example-object', {}, {}, logger, err => {
             assert.ifError(err);
-            const master = collection.bulkWrite.args[0][0][0].updateOne.update.$set.value;
+            const master = bulkWrite.args[0][0][0].update.$set.value;
             assert.deepStrictEqual(master.traceContext, { traceparent: 'version-trace' });
             otel.resetMocks();
             return done();
@@ -760,10 +810,12 @@ describe('MongoClientInterface: non-localized versions never become master', () 
 
     describe('putObjectVerCase1', () => {
         function run(objVal) {
-            const collection = { bulkWrite: sinon.stub().resolves({}) };
+            const bulkWrite = sinon.stub().resolves({});
+            client.client = { bulkWrite };
+            const collection = { namespace: 'metadata.example-bucket' };
             return new Promise(resolve =>
                 client.putObjectVerCase1(collection, 'example-bucket', 'example-object', objVal, params, logger, () =>
-                    resolve(collection.bulkWrite),
+                    resolve(bulkWrite),
                 ),
             );
         }
@@ -771,7 +823,7 @@ describe('MongoClientInterface: non-localized versions never become master', () 
         it('should write the version alone when it is non-localized', async () => {
             const bulkWrite = await run(Object.assign({}, nonLocalized));
             assert.strictEqual(bulkWrite.firstCall.args[0].length, 1);
-            assert(bulkWrite.firstCall.args[0][0].insertOne, 'expected the version insert alone');
+            assert.strictEqual(bulkWrite.firstCall.args[0][0].name, 'insertOne', 'expected the version insert alone');
         });
 
         it('should write the master as well when it is localized', async () => {
@@ -782,14 +834,15 @@ describe('MongoClientInterface: non-localized versions never become master', () 
 
     describe('putObjectVerCase3', () => {
         function run(objVal) {
+            const bulkWrite = sinon.stub().resolves({});
+            client.client = { bulkWrite };
             const collection = {
                 // an existing master, so the master op is not skipped for other reasons
                 find: sinon.stub().returns({ toArray: () => Promise.resolve([{ _id: 'example-master-key' }]) }),
-                bulkWrite: sinon.stub().resolves({}),
             };
             return new Promise(resolve =>
                 client.putObjectVerCase3(collection, 'example-bucket', 'example-object', objVal, params, logger, () =>
-                    resolve(collection),
+                    resolve({ bulkWrite, find: collection.find }),
                 ),
             );
         }
@@ -878,6 +931,7 @@ describe('MongoClientInterface:putObjectVerCase4 with non-localized versions', (
     const nonLocalized = { versionId: '1234', dataStoreName: 'dr-source' };
     const params = { versionId: '1234', vFormat: 'v0' };
 
+    // the master write goes through the client, the version write through the collection
     function collectionStub() {
         return {
             updateOne: sinon.stub().resolves(),
@@ -886,6 +940,7 @@ describe('MongoClientInterface:putObjectVerCase4 with non-localized versions', (
     }
 
     function putVersion(mongoClient, collection, objVal) {
+        mongoClient.client = { bulkWrite: collection.bulkWrite };
         return new Promise(resolve =>
             mongoClient.putObjectVerCase4(
                 collection,

@@ -211,9 +211,11 @@ the case where the collection does not exist.
 #### PutObject() with a Version
 
 We need to store the versioned object then update the master object
-(the latest version). For this we use the
-[BulkWrite](http://mongodb.github.io/node-mongodb-native/3.0/api/Collection.html#bulkWrite)
-method. This is not a transaction but guarantees that the 2 operations
+(the latest version). For this we use an ordered client-level
+[BulkWrite](https://mongodb.github.io/node-mongodb-native/6.21/classes/MongoClient.html#bulkWrite),
+which sends both operations in a single command (a collection-level
+bulkWrite splits the insert and the update into one command each).
+This is not a transaction but guarantees that the 2 operations
 will happen sequentially in the MongoDB oplog. Indeed if the
 BulkWrite() fails in between we would end up creating an orphan (which
 is not critical) but if the operation succeeds then we are sure that
