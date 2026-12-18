@@ -131,3 +131,46 @@ describe('MongoClientInterface:getObjectNoVer', () => {
         });
     });
 });
+
+describe('MongoClientInterface: latest version lookups', () => {
+    const client = new MongoClientInterface({});
+    // The throw from the callback rejects the promise derived from the query, which
+    // would fail the run as an unhandled rejection: each derived promise is marked as
+    // handled, so that the lookup's own handlers alone decide whether cb runs again.
+    class HandledPromise extends Promise {
+        then(onFulfilled, onRejected) {
+            const derived = super.then(onFulfilled, onRejected);
+            Promise.prototype.then.call(derived, undefined, () => {});
+            return derived;
+        }
+    }
+    const collection = keys => ({
+        find: () => ({ sort: () => ({ limit: () => ({ toArray: () => HandledPromise.resolve(keys) }) }) }),
+    });
+
+    // the callback throws on its first call only, as a caller's would on a bug,
+    // then gets a few ticks to be called a second time
+    async function callOnceWhenCallbackThrows(lookup) {
+        const cb = sinon.stub();
+        cb.onFirstCall().throws(new Error('thrown by the caller'));
+        lookup(cb);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.strictEqual(cb.callCount, 1);
+        assert.strictEqual(cb.firstCall.args[0], null);
+    }
+
+    it('getLatestVersion should not call back twice when the callback throws', () =>
+        callOnceWhenCallbackThrows(cb =>
+            client.getLatestVersion(collection([{ _id: 'k', value: { key: 'k' } }]), 'k', 'v0', logger, cb),
+        ));
+
+    it('getLatestVersion should fail once when the version cannot be read', done => {
+        sinon.stub(utils, 'unserialize').throws(new Error('bad document'));
+        client.getLatestVersion(collection([{ _id: 'k', value: { key: 'k' } }]), 'k', 'v0', logger, (err, value) => {
+            sinon.restore();
+            assert.deepStrictEqual(err, errors.InternalError);
+            assert.strictEqual(value, undefined);
+            done();
+        });
+    });
+});
