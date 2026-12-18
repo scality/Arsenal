@@ -289,6 +289,24 @@ describe('MongoClientInterface::oplog of deletes', () => {
         assert.strictEqual(marks[0].deleted, marks[1].deleted);
     });
 
+    it('should leave the master out of the oplog when deleting an older version', async () => {
+        const key = 'older-version-object-key';
+        const put = () =>
+            call(metadata, 'putObjectMD', BUCKET_NAME, key, objectValue(key), { versioning: true }, logger);
+        const { versionId } = JSON.parse(await put());
+        await put();
+
+        const { entries } = await watchWrite(() =>
+            call(metadata, 'deleteObjectMD', BUCKET_NAME, key, { versionId }, logger),
+        );
+
+        // the version marked and deleted, the master untouched
+        assert.deepStrictEqual(
+            entries.map(entry => entry.o2?._id ?? entry.o._id),
+            [`${key}\0${versionId}`, `${key}\0${versionId}`],
+        );
+    });
+
     it('should log the marked object then the new value on an oplog-updating put', async () => {
         const key = 'replaced-object-key';
         await call(metadata, 'putObjectMD', BUCKET_NAME, key, objectValue(key), { versioning: false }, logger);
