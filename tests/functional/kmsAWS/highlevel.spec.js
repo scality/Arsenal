@@ -508,6 +508,17 @@ describe('KmsAWSClient', () => {
     });
 });
 
+/**
+ * Answer a request with the response headers and never send the body
+ * @param {http.IncomingMessage} req - the request
+ * @param {http.ServerResponse} res - the response
+ * @returns {undefined}
+ */
+function answerHeadersOnly(req, res) {
+    res.writeHead(200, { 'Content-Type': 'application/x-amz-json-1.1' });
+    res.flushHeaders();
+}
+
 describe('KmsAWSClient request time limit', () => {
     const logger = {
         info: () => {},
@@ -518,10 +529,12 @@ describe('KmsAWSClient request time limit', () => {
     const requestTimeoutMs = 100;
 
     let server;
+    /** Answers a request: `(req, res) => void`, does not answer when null */
+    let answer;
 
     beforeEach(done => {
-        // accepts requests and never answers them
-        server = http.createServer(() => {});
+        answer = null;
+        server = http.createServer((req, res) => answer?.(req, res));
         server.listen(0, '127.0.0.1', done);
     });
 
@@ -554,6 +567,17 @@ describe('KmsAWSClient request time limit', () => {
     }
 
     it('should fail a request without answer as a KMS error', done => {
+        const client = createClient(`http://127.0.0.1:${server.address().port}`);
+
+        const start = Date.now();
+        client.cipherDataKey(1, 'mock-key-id', Buffer.alloc(32), logger, err => {
+            assertTimedOut(err, start);
+            done();
+        });
+    });
+
+    it('should fail a request whose response stops after its headers as a KMS error', done => {
+        answer = answerHeadersOnly;
         const client = createClient(`http://127.0.0.1:${server.address().port}`);
 
         const start = Date.now();
@@ -631,6 +655,22 @@ describe('KmsAWSClient request report', () => {
         };
     }
 
+    /**
+     * Assert that each attempt of a request was reported as a timeout, after
+     * the time limit
+     * @param {string} operation - the operation of the request
+     * @returns {undefined}
+     */
+    function assertEachAttemptTimedOut(operation) {
+        // the SDK makes 3 attempts
+        assert.strictEqual(reports.length, 3);
+        reports.forEach(report => {
+            assert.strictEqual(report.operation, operation);
+            assert.strictEqual(report.outcome, 'timeout');
+            assert.ok(report.durationMs >= requestTimeoutMs - 1, `durationMs: ${report.durationMs}`);
+        });
+    }
+
     it('should report a request the KMS answers as a success, with its operation and duration', done => {
         answer = answerJson(200, { CiphertextBlob: Buffer.from('ciphered').toString('base64'), KeyId: 'key' });
         const client = createClient();
@@ -701,13 +741,18 @@ describe('KmsAWSClient request report', () => {
 
         client.decipherDataKey(1, 'key', Buffer.from('ciphered'), logger, err => {
             assert.ok(err);
-            // the SDK makes 3 attempts
-            assert.strictEqual(reports.length, 3);
-            reports.forEach(({ operation, outcome, durationMs }) => {
-                assert.strictEqual(operation, 'Decrypt');
-                assert.strictEqual(outcome, 'timeout');
-                assert.ok(durationMs >= requestTimeoutMs - 1, `durationMs: ${durationMs}`);
-            });
+            assertEachAttemptTimedOut('Decrypt');
+            done();
+        });
+    });
+
+    it('should report each attempt of a request whose response stops after its headers as a timeout', done => {
+        answer = answerHeadersOnly;
+        const client = createClient();
+
+        client.generateDataKey(1, 'key', logger, err => {
+            assert.ok(err);
+            assertEachAttemptTimedOut('GenerateDataKey');
             done();
         });
     });
