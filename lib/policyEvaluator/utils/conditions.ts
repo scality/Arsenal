@@ -1,5 +1,5 @@
 import { checkIPinRangeOrMatch } from '../../ipCheck';
-import { handleWildcards } from './wildcards';
+import { matchesWildcard } from './wildcards';
 import checkArnMatch from './checkArnMatch';
 import { getTagKeys } from './objectTags';
 import RequestContext from '../RequestContext';
@@ -291,10 +291,13 @@ export function convertConditionOperator(operator: string): boolean {
         },
         StringLike: function stringLike(key: string | string[], value: string[], prefix?: string) {
             function policyValRegex(testKey: string) {
+                const keyString = String(testKey);
                 return value.some(item => {
-                    const wildItem = handleWildcards(item);
-                    const wildRegEx = new RegExp(wildItem);
-                    return wildRegEx.test(testKey);
+                    // numbers and booleans are compared as text; other values match nothing
+                    if (typeof item === 'number' || typeof item === 'boolean') {
+                        item = String(item);
+                    }
+                    return typeof item === 'string' && matchesWildcard(item, keyString);
                 });
             }
             if (Array.isArray(key)) {

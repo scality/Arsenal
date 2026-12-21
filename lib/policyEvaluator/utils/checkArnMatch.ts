@@ -1,5 +1,5 @@
 import LRUCache from '../../algos/cache/LRUCache';
-import { handleWildcards } from './wildcards';
+import { compileWildcard, hasLineTerminator, matchesCompiledWildcard, type CompiledWildcard } from './wildcards';
 import { policyArnAllowedEmptyAccountId } from '../../constants';
 
 // Compiled matchers are pure functions of the policy arn, so the cache
@@ -8,10 +8,12 @@ import { policyArnAllowedEmptyAccountId } from '../../constants';
 const ARN_MATCHER_CACHE_ENTRIES = 10000;
 const arnMatcherCache = new LRUCache(ARN_MATCHER_CACHE_ENTRIES);
 
-// A wildcard-free portion translates to a fully-escaped, anchored regExp,
-// so testing it is equivalent to comparing for string equality: keep the
-// literal value and skip the regExp construction entirely.
-type PortionMatcher = { literal: string } | { regExp: RegExp };
+// A wildcard-free portion matches only an equal string: keep the literal
+// value and skip the wildcard matching entirely. A missing portion of a short
+// arn matches anything.
+// A portion with one '*' and no other wildcard is a prefix and a suffix.
+type PortionMatcher =
+    { literal: string } | { prefix: string; suffix: string } | { pattern: CompiledWildcard } | { any: true };
 
 type ArnMatcher = {
     relativeId: PortionMatcher;
@@ -20,12 +22,22 @@ type ArnMatcher = {
 };
 
 // '*' and '?' are AWS wildcards; '${' starts the ${*}/${?}/${$} literal
-// escapes that handleWildcards rewrites - all of these need the regExp path.
+// escapes of the wildcard syntax - all of these need the wildcard path.
 // Compiled once at module load; no 'g' flag, so test() is stateless.
 const WILDCARD_RE = /[*?]|\$\{/;
 
 function hasWildcards(portion: string): boolean {
     return WILDCARD_RE.test(portion);
+}
+
+// Read a portion that holds wildcards: the common shapes 'prefix*' and
+// 'prefix*suffix' are matched by comparing both ends.
+function wildcardPortion(portion: string): PortionMatcher {
+    const star = portion.indexOf('*');
+    if (star !== -1 && star === portion.lastIndexOf('*') && !/[?]|\$\{/.test(portion)) {
+        return { prefix: portion.slice(0, star), suffix: portion.slice(star + 1) };
+    }
+    return { pattern: compileWildcard(portion) };
 }
 
 function compileArnMatcher(policyArn: string): ArnMatcher {
@@ -38,10 +50,9 @@ function compileArnMatcher(policyArn: string): ArnMatcher {
     if (policyArnArr.length === 6 && !hasWildcards(policyArnArr[5])) {
         relativeId = { literal: policyArnArr[5] };
     } else {
-        // Translate the joined relative-id as one anchored unit so an embedded
-        // ':' (legal in S3 keys) matches; <6-portion ARNs have none, match any.
-        const source = policyArnArr.length >= 6 ? handleWildcards(policyArnArr.slice(5).join(':')) : '';
-        relativeId = { regExp: new RegExp(source) };
+        // Match the joined relative-id as one unit so an embedded ':' (legal in
+        // S3 keys) matches; <6-portion ARNs have none, match any.
+        relativeId = policyArnArr.length >= 6 ? wildcardPortion(policyArnArr.slice(5).join(':')) : { any: true };
     }
     const segments: PortionMatcher[] = [];
     for (let j = 0; j < 5; j++) {
@@ -49,7 +60,9 @@ function compileArnMatcher(policyArn: string): ArnMatcher {
         segments.push(
             portion !== undefined && !hasWildcards(portion)
                 ? { literal: portion }
-                : { regExp: new RegExp(portion && handleWildcards(portion)) },
+                : portion
+                  ? wildcardPortion(portion)
+                  : { any: true },
         );
     }
     // We want to allow an empty account ID for utapi and SUR service ARNs to not
@@ -59,7 +72,28 @@ function compileArnMatcher(policyArn: string): ArnMatcher {
 }
 
 function portionMatches(matcher: PortionMatcher, value: string): boolean {
-    return 'literal' in matcher ? matcher.literal === value : matcher.regExp.test(value);
+    if ('literal' in matcher) {
+        return matcher.literal === value;
+    }
+    if ('any' in matcher) {
+        return true;
+    }
+    // a missing portion of the request arn is matched as its text, as a
+    // regular expression test did
+    if (typeof value !== 'string') {
+        value = String(value);
+    }
+    if ('prefix' in matcher) {
+        const { prefix, suffix } = matcher;
+        // the '*' does not take line terminators, as in the full matcher
+        return (
+            value.length >= prefix.length + suffix.length &&
+            value.startsWith(prefix) &&
+            value.endsWith(suffix) &&
+            !hasLineTerminator(value.slice(prefix.length, value.length - suffix.length))
+        );
+    }
+    return matchesCompiledWildcard(matcher.pattern, value);
 }
 
 /**
