@@ -185,5 +185,22 @@
                 }
             ]
         }
+    },
+    {
+        "id": "N14",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:ListMultipartUploadParts"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
     }
 ]
