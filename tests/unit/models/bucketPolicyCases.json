@@ -411,5 +411,148 @@
                 }
             ]
         }
+    },
+    {
+        "id": "R4",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:ObjectOwnerOverrideToBucketOwner"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "R6",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:GetBucketPublicAccessBlock"],
+                    "Resource": ["arn:aws:s3:::b"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q16a",
+        "name": "s3:ListAccessPoint* on the bucket",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid action",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:ListAccessPoint*",
+                    "Resource": "arn:aws:s3:::b"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q16b",
+        "name": "s3:*AccessPoint* on the objects",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid action",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:*AccessPoint*",
+                    "Resource": "arn:aws:s3:::b/*"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q16c",
+        "name": "s3:*Job* on the bucket",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid action",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:*Job*",
+                    "Resource": "arn:aws:s3:::b"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q17",
+        "name": "s3:ListAllMyBuckets with s3:GetObject on the objects",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid action",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:ListAllMyBuckets", "s3:GetObject"],
+                    "Resource": "arn:aws:s3:::b/*"
+                }
+            ]
+        }
+    },
+    {
+        "id": "K14",
+        "name": "scality:ListBucketOptionalObjectAttributes on the bucket and its objects",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid action",
+        "arsenal": "accept",
+        "note": "scality: actions exist only in S3C, so Arsenal accepts them where AWS refuses",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "scality:ListBucketOptionalObjectAttributes",
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "I1",
+        "name": "s3:GetBucket (not an S3 action) on the bucket",
+        "source": "AWS, 2026-12-22",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid action",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statementid1234",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:GetBucket"],
+                    "Resource": ["arn:aws:s3:::b"]
+                }
+            ]
+        }
     }
 ]

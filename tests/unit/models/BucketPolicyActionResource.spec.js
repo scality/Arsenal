@@ -121,13 +121,13 @@ describe('BucketPolicy: each action must apply to a resource of its statement', 
         });
     });
 
-    describe('policies run on AWS on 2026-12-21', () => {
+    describe('policies run on AWS', () => {
         cases.forEach(c => {
             const expected = c.arsenal || c.aws;
             it(`${c.id}: AWS ${c.aws}s${c.arsenal ? `, S3C ${c.arsenal}s` : ''} ${c.name || ''} ${JSON.stringify(
                 c.policy.Statement,
             ).slice(0, 90)}`, () => {
-                assert.strictEqual(c.source, 'AWS, 2026-12-21');
+                assert(['AWS, 2026-12-21', 'AWS, 2026-12-22'].includes(c.source), c.source);
                 const res = put(c.policy);
                 assert.strictEqual(!res.error, expected === 'accept', res.error && res.error.description);
                 // the text of the refusal is AWS's own, unless S3C answers differently
@@ -340,7 +340,16 @@ describe('BucketPolicy: each action must apply to a resource of its statement', 
     });
 
     describe('actions that do not exist', () => {
-        ['s3:Foo', 's3:Foo*', 's3:?oo', 's3:CreateBucket', 'foo:GetObject'].forEach(action => {
+        [
+            's3:Foo',
+            's3:FooObject',
+            's3:Foo*',
+            's3:?oo',
+            's3:CreateBucket',
+            's3:createbucket',
+            'foo:GetObject',
+            'foo:*',
+        ].forEach(action => {
             it(`${action} is refused on any resource`, () => {
                 checkStatements([statement(action, B)], invalidAction);
                 checkStatements([statement(action, O)], invalidAction);
