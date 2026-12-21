@@ -376,5 +376,40 @@
                 }
             ]
         }
+    },
+    {
+        "id": "N28",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:getobject"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N29",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:getobject"],
+                    "Resource": ["arn:aws:s3:::b"]
+                }
+            ]
+        }
     }
 ]
