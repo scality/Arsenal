@@ -1,5 +1,5 @@
 import substituteVariables from './utils/variables';
-import { handleWildcards } from './utils/wildcards';
+import { matchesWildcard } from './utils/wildcards';
 import { findConditionKey, convertConditionOperator } from './utils/conditions';
 import checkArnMatch from './utils/checkArnMatch';
 import { transformTagKeyValue } from './utils/objectTags';
@@ -82,9 +82,7 @@ export function isActionApplicable(requestAction: string, statementAction: strin
     const length = statementAction.length;
     for (let i = 0; i < length; i++) {
         // No variables in actions so no need to handle
-        const regExStrOfStatementAction = handleWildcards(statementAction[i]);
-        const actualRegEx = new RegExp(regExStrOfStatementAction, 'i');
-        if (actualRegEx.test(requestAction)) {
+        if (matchesWildcard(statementAction[i], requestAction, true)) {
             log.trace('policy action is applicable to request action', {
                 requestAction,
                 policyAction: statementAction[i],
