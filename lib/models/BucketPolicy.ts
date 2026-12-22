@@ -3,6 +3,7 @@ import { errorInstances } from '../errors';
 import type { ArsenalError } from '../errors';
 import { validateResourcePolicy } from '../policy/policyValidator';
 import { actionMapBucketLevel, actionMapObjectLevel } from '../policyEvaluator/utils/actionMaps';
+import { canonicalizeCase, compileWildcard, matchesCompiledWildcard } from '../policyEvaluator/utils/wildcards';
 
 /**
  * Format of json policy:
@@ -37,18 +38,37 @@ import { actionMapBucketLevel, actionMapObjectLevel } from '../policyEvaluator/u
  *  }
  */
 
-const bucketLevelActions = new Set<string>(Object.values(actionMapBucketLevel));
-const objectLevelActions = new Set<string>(Object.values(actionMapObjectLevel));
+// Action names are compared case-insensitively, with the same rule as the
+// policy evaluator (so the Kelvin sign U+212A is not a 'k' in either).
+const knownActions = (actionMap: Record<string, string>) => [
+    ...new Set(Object.values(actionMap).map(canonicalizeCase)),
+];
+const bucketLevelActions = knownActions(actionMapBucketLevel);
+const objectLevelActions = knownActions(actionMapObjectLevel);
+const bucketLevelActionSet = new Set<string>(bucketLevelActions);
+const objectLevelActionSet = new Set<string>(objectLevelActions);
 
-function isObjectAction(action: string): boolean {
-    if (objectLevelActions.has(action)) {
-        return true;
+// The kinds of resource an action applies to: the bucket, its objects or both.
+type ActionLevels = { bucket: boolean; object: boolean };
+
+// The levels of an action that the action maps know, named or matched by a
+// wildcard, or undefined for any other action.
+function getActionLevels(action: string): ActionLevels | undefined {
+    const canonicalAction = canonicalizeCase(action);
+    if (!canonicalAction.includes('*') && !canonicalAction.includes('?')) {
+        if (objectLevelActionSet.has(canonicalAction)) {
+            return { bucket: false, object: true };
+        }
+        if (bucketLevelActionSet.has(canonicalAction)) {
+            return { bucket: true, object: false };
+        }
+        return undefined;
     }
-    if (bucketLevelActions.has(action)) {
-        return false;
-    }
-    // Unknown actions and wildcards are classified by their name
-    return action.includes('Object');
+    // A wildcard action covers every action it matches
+    const pattern = compileWildcard(canonicalAction);
+    const bucket = bucketLevelActions.some(known => matchesCompiledWildcard(pattern, known));
+    const object = objectLevelActions.some(known => matchesCompiledWildcard(pattern, known));
+    return bucket || object ? { bucket, object } : undefined;
 }
 
 export type BucketPolicyMetadata = {
@@ -116,20 +136,33 @@ export default class BucketPolicy {
     }
 
     /**
-     * Validate action and resource are compatible
+     * Validate that each action of each statement applies to at least one
+     * resource of its statement: a bucket action to the bucket, an object
+     * action to objects, a wildcard action to what it matches. One invalid
+     * statement, Deny included, refuses the whole policy. An action that the
+     * action maps do not know, and a statement without action, is not judged.
+     * This check is made when a policy is put, never when a stored policy is
+     * loaded, so a policy stored earlier keeps working.
      * @return - contains error or empty obj
      */
     private validateActionResource(): { error?: ArsenalError } {
-        const invalid = this.policy?.Statement.every((s: any) => {
+        // Each distinct action is classified once per policy
+        const levels = new Map<string, ActionLevels | undefined>();
+        const levelsOf = (action: string) => {
+            if (!levels.has(action)) {
+                levels.set(action, getActionLevels(action));
+            }
+            return levels.get(action);
+        };
+        const invalid = this.policy?.Statement.some((s: any) => {
             const actions: string[] = typeof s.Action === 'string' ? [s.Action] : s.Action;
             const resources: string[] = typeof s.Resource === 'string' ? [s.Resource] : s.Resource;
-            const objectAction = actions.some(isObjectAction);
-            // wildcardObjectAction checks for actions such as 's3:*' or
-            // 's3:Put*' but will return false for actions such as
-            // 's3:PutBucket*'
-            const wildcardObjectAction = actions.some(a => a.includes('*') && !a.includes('Bucket'));
             const objectResource = resources.some(r => r.includes('/'));
-            return (objectAction && !objectResource) || (objectResource && !objectAction && !wildcardObjectAction);
+            const bucketResource = resources.some(r => !r.includes('/'));
+            return actions.some(action => {
+                const l = levelsOf(action);
+                return l && !((l.bucket && bucketResource) || (l.object && objectResource));
+            });
         });
         if (invalid) {
             return {
