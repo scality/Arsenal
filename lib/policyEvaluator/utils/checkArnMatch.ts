@@ -40,6 +40,18 @@ function wildcardPortion(portion: string): PortionMatcher {
     return { pattern: compileWildcard(portion) };
 }
 
+// A missing portion of a short arn matches anything, a portion without
+// wildcards matches only itself.
+function segmentMatcher(portion: string | undefined): PortionMatcher {
+    if (portion === undefined) {
+        return { any: true };
+    }
+    if (!hasWildcards(portion)) {
+        return { literal: portion };
+    }
+    return wildcardPortion(portion);
+}
+
 function compileArnMatcher(policyArn: string): ArnMatcher {
     const policyArnArr = policyArn.split(':');
     // The relativeId is the last part of the ARN (for instance, a bucket and
@@ -56,14 +68,7 @@ function compileArnMatcher(policyArn: string): ArnMatcher {
     }
     const segments: PortionMatcher[] = [];
     for (let j = 0; j < 5; j++) {
-        const portion = policyArnArr[j];
-        segments.push(
-            portion !== undefined && !hasWildcards(portion)
-                ? { literal: portion }
-                : portion
-                  ? wildcardPortion(portion)
-                  : { any: true },
-        );
+        segments.push(segmentMatcher(policyArnArr[j]));
     }
     // We want to allow an empty account ID for utapi and SUR service ARNs to not
     // break compatibility.

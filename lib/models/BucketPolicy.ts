@@ -43,7 +43,7 @@ import { awsBucketLevelActions, awsObjectLevelActions, unsupportedPolicyActions 
 // policy evaluator (so the Kelvin sign U+212A is not a 'k' in either).
 const lowerCased = (actions: string[]) => [...new Set(actions.map(canonicalizeCase))];
 const unsupportedActions = new Set(lowerCased(unsupportedPolicyActions));
-const withoutUnsupported = (actions: string[]) => actions.filter(a => !unsupportedActions.has(a));
+const withoutUnsupported = (actions: string[]) => actions.filter(action => !unsupportedActions.has(action));
 const bucketLevelActions = withoutUnsupported(
     lowerCased([...Object.values(actionMapBucketLevel), ...awsBucketLevelActions]),
 );
@@ -66,15 +66,15 @@ const INVALID_ACTION = 'Policy has invalid action';
 const NOT_APPLICABLE = 'Action does not apply to any resource(s) in statement';
 
 function getActionLevels(action: string): ActionLevels {
-    const a = canonicalizeCase(action);
-    if (a === '*' || a === canonicalizeCase('s3:*')) {
+    const canonicalAction = canonicalizeCase(action);
+    if (canonicalAction === '*' || canonicalAction === canonicalizeCase('s3:*')) {
         return BOTH_LEVELS;
     }
-    if (!a.includes('*') && !a.includes('?')) {
-        if (objectLevelActionSet.has(a)) {
+    if (!canonicalAction.includes('*') && !canonicalAction.includes('?')) {
+        if (objectLevelActionSet.has(canonicalAction)) {
             return { bucket: false, object: true };
         }
-        if (bucketLevelActionSet.has(a)) {
+        if (bucketLevelActionSet.has(canonicalAction)) {
             return { bucket: true, object: false };
         }
         // an action of another AWS resource type (access point, job, ...) is
@@ -82,7 +82,7 @@ function getActionLevels(action: string): ActionLevels {
         return 'invalid';
     }
     // A wildcard action covers every action it matches
-    const pattern = compileWildcard(a);
+    const pattern = compileWildcard(canonicalAction);
     const bucket = bucketLevelActions.some(known => matchesCompiledWildcard(pattern, known));
     const object = objectLevelActions.some(known => matchesCompiledWildcard(pattern, known));
     if (bucket || object) {
@@ -172,15 +172,15 @@ export default class BucketPolicy {
         // Each distinct action is classified once per policy
         const levels = new Map<string, ActionLevels>();
         const levelsOf = (action: string) => {
-            let l = levels.get(action);
-            if (!l) {
-                l = getActionLevels(action);
-                levels.set(action, l);
+            let actionLevels = levels.get(action);
+            if (!actionLevels) {
+                actionLevels = getActionLevels(action);
+                levels.set(action, actionLevels);
             }
-            return l;
+            return actionLevels;
         };
-        for (const s of this.policy!.Statement) {
-            for (const key of Object.keys(s)) {
+        for (const statement of this.policy!.Statement) {
+            for (const key of Object.keys(statement)) {
                 if (!supportedStatementKeys.has(key)) {
                     // The negated element beside the element it negates is an
                     // error of its own on AWS
@@ -192,8 +192,8 @@ export default class BucketPolicy {
                     );
                 }
             }
-            const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
-            const resources = Array.isArray(s.Resource) ? s.Resource : [s.Resource];
+            const actions = Array.isArray(statement.Action) ? statement.Action : [statement.Action];
+            const resources = Array.isArray(statement.Resource) ? statement.Resource : [statement.Resource];
             if (actions.length === 0) {
                 return refuse('Missing required field Action cannot be empty!');
             }
@@ -202,10 +202,10 @@ export default class BucketPolicy {
             // refuses it with its own message.
             let bucketResource = false;
             let objectResource = false;
-            resources.forEach(r => {
-                if (r.includes('/')) {
+            resources.forEach(resource => {
+                if (resource.includes('/')) {
                     objectResource = true;
-                } else if (r.includes('*') || r.includes('?')) {
+                } else if (resource.includes('*') || resource.includes('?')) {
                     bucketResource = true;
                     objectResource = true;
                 } else {
