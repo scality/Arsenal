@@ -5,6 +5,7 @@ const BucketPolicy = require('../../../lib/models/BucketPolicy').default;
 const B = 'arn:aws:s3:::examplebucket';
 const O = `${B}/*`;
 const notApplicable = 'Action does not apply to any resource(s) in statement';
+const invalidAction = 'Policy has invalid action';
 
 const statement = (Action, Resource, Effect = 'Allow') => ({ Effect, Principal: '*', Action, Resource });
 const policyOf = Statement => ({ Version: '2012-10-17', Statement });
@@ -78,36 +79,67 @@ describe('BucketPolicy: each action must apply to a resource of its statement', 
         });
     });
 
-    describe('actions that the action maps do not know', () => {
-        const unknown = 's3:GetAccelerateConfiguration';
-        it('should not refuse them for being unknown', () => {
-            checkStatements([statement('s3:GetBucket', B)]);
-            checkStatements([statement('s3:Foo*', B)]);
-        });
-        it('should accept one on both resources of its statement', () => {
-            checkStatements([statement(unknown, [B, O])]);
-        });
-        it('should accept one beside a valid statement', () => {
-            checkStatements([statement('s3:ListBucket', B), statement(unknown, [B, O])]);
-        });
-        it('should accept one on the objects or on the bucket alone', () => {
-            checkStatements([statement(unknown, O)]);
-            checkStatements([statement(unknown, B)]);
-        });
-        it('should accept one mixed with a known action that applies', () => {
-            checkStatements([statement([unknown, 's3:ListBucket'], [B, O])]);
-            checkStatements([statement(['s3:ReplicateObject', 's3:ReplicateDelete'], O)]);
-        });
-        it('should refuse the policy when a known action beside it does not apply', () => {
-            checkStatements([statement([unknown, 's3:ListBucket'], O)], notApplicable);
-            checkStatements([statement(['s3:ReplicateDelete', 's3:ListBucket'], O)], notApplicable);
+    describe('actions of other AWS resource types', () => {
+        ['s3:CreateAccessPoint', 's3:ListAllMyBuckets', 's3:CreateJob'].forEach(action => {
+            it(`${action} applies to neither the bucket nor objects`, () => {
+                // AWS lists these actions but a bucket policy cannot grant them
+                checkStatements([statement(action, B)], invalidAction);
+                checkStatements([statement(action, O)], invalidAction);
+                checkStatements([statement(action, [B, O])], invalidAction);
+            });
         });
     });
 
-    describe('a statement without an action', () => {
-        it('should not be judged', () => {
-            checkStatements([statement([], B)]);
-            checkStatements([statement([], O)]);
+    describe('actions that do not exist', () => {
+        ['s3:Foo', 's3:Foo*', 's3:?oo', 's3:CreateBucket', 'foo:GetObject'].forEach(action => {
+            it(`${action} is refused on any resource`, () => {
+                checkStatements([statement(action, B)], invalidAction);
+                checkStatements([statement(action, O)], invalidAction);
+                checkStatements([statement([action], [B, O], 'Deny')], invalidAction);
+                checkStatements([statement(['s3:GetObject', action], O)], invalidAction);
+            });
+        });
+    });
+
+    describe('wildcard resources', () => {
+        ['*', 'arn:aws:s3:::*', 'arn:aws:s3:::exampl?bucket', 'arn:aws:s3:::example*'].forEach(resource => {
+            it(`${resource} counts as bucket and objects`, () => {
+                checkStatements([statement('s3:GetObject', resource)]);
+                checkStatements([statement('s3:ListBucket', resource)]);
+                checkStatements([statement(['s3:ListBucket', 's3:GetObject'], resource)]);
+            });
+        });
+        it('should still refuse an object action when the resources name only buckets', () => {
+            checkStatements([statement('s3:GetObject', [B, 'arn:aws:s3:::otherbucket'])], notApplicable);
+        });
+    });
+
+    describe('empty and unsupported statements', () => {
+        const emptyAction = 'Missing required field Action cannot be empty!';
+        it('should refuse an empty Action list', () => {
+            checkStatements([statement([], O)], emptyAction);
+            checkStatements([statement([], B)], emptyAction);
+        });
+        [
+            ['NotAction', 'Statement/policy already has instance of Action'],
+            ['NotResource', 'Statement/policy already has instance of Resource'],
+            ['NotPrincipal', 'Statement/policy already has instance of Principal'],
+            ['Foo', 'Policy statement contains unsupported elements'],
+            ['NotFoo', 'Policy statement contains unsupported elements'],
+        ].forEach(([key, error]) => {
+            it(`should refuse ${key} beside the element it negates`, () => {
+                const s = statement('s3:GetObject', O);
+                s[key] = key === 'NotAction' ? 's3:ListBucket' : 'x';
+                checkStatements([s], error);
+                checkStatements([statement('s3:GetObject', O), s], error);
+            });
+        });
+        it('should accept the elements the schema describes', () => {
+            const s = statement('s3:GetObject', O);
+            s.Sid = 'Statement1';
+            s.Condition = { StringLike: { 'aws:Referer': ['http://example.com/*'] } };
+            checkStatements([s]);
+            check({ Id: 'policy', ...policyOf([s]) });
         });
     });
 });
