@@ -4,6 +4,7 @@ import type { ArsenalError } from '../errors';
 import { validateResourcePolicy } from '../policy/policyValidator';
 import { actionMapBucketLevel, actionMapObjectLevel } from '../policyEvaluator/utils/actionMaps';
 import { canonicalizeCase, compileWildcard, matchesCompiledWildcard } from '../policyEvaluator/utils/wildcards';
+import { awsBucketLevelActions, awsObjectLevelActions, unsupportedPolicyActions } from './bucketPolicyActions';
 
 /**
  * Format of json policy:
@@ -40,35 +41,55 @@ import { canonicalizeCase, compileWildcard, matchesCompiledWildcard } from '../p
 
 // Action names are compared case-insensitively, with the same rule as the
 // policy evaluator (so the Kelvin sign U+212A is not a 'k' in either).
-const knownActions = (actionMap: Record<string, string>) => [
-    ...new Set(Object.values(actionMap).map(canonicalizeCase)),
-];
-const bucketLevelActions = knownActions(actionMapBucketLevel);
-const objectLevelActions = knownActions(actionMapObjectLevel);
+const lowerCased = (actions: string[]) => [...new Set(actions.map(canonicalizeCase))];
+const unsupportedActions = new Set(lowerCased(unsupportedPolicyActions));
+const withoutUnsupported = (actions: string[]) => actions.filter(a => !unsupportedActions.has(a));
+const bucketLevelActions = withoutUnsupported(
+    lowerCased([...Object.values(actionMapBucketLevel), ...awsBucketLevelActions]),
+);
+const objectLevelActions = withoutUnsupported(
+    lowerCased([...Object.values(actionMapObjectLevel), ...awsObjectLevelActions]),
+);
 const bucketLevelActionSet = new Set<string>(bucketLevelActions);
 const objectLevelActionSet = new Set<string>(objectLevelActions);
 
-// The kinds of resource an action applies to: the bucket, its objects or both.
-type ActionLevels = { bucket: boolean; object: boolean };
+// Elements of a statement that the schema describes. Others are refused, as
+// they would be stored and ignored.
+const supportedStatementKeys = new Set(['Sid', 'Effect', 'Principal', 'Action', 'Resource', 'Condition']);
 
-// The levels of an action that the action maps know, named or matched by a
-// wildcard, or undefined for any other action.
-function getActionLevels(action: string): ActionLevels | undefined {
-    const canonicalAction = canonicalizeCase(action);
-    if (!canonicalAction.includes('*') && !canonicalAction.includes('?')) {
-        if (objectLevelActionSet.has(canonicalAction)) {
+// The kinds of resource an action applies to: the bucket, its objects or
+// both. 'invalid' is an action that is not one of a bucket policy.
+type ActionLevels = { bucket: boolean; object: boolean } | 'invalid';
+const BOTH_LEVELS: ActionLevels = { bucket: true, object: true };
+
+const INVALID_ACTION = 'Policy has invalid action';
+const NOT_APPLICABLE = 'Action does not apply to any resource(s) in statement';
+
+function getActionLevels(action: string): ActionLevels {
+    const a = canonicalizeCase(action);
+    if (a === '*' || a === canonicalizeCase('s3:*')) {
+        return BOTH_LEVELS;
+    }
+    if (!a.includes('*') && !a.includes('?')) {
+        if (objectLevelActionSet.has(a)) {
             return { bucket: false, object: true };
         }
-        if (bucketLevelActionSet.has(canonicalAction)) {
+        if (bucketLevelActionSet.has(a)) {
             return { bucket: true, object: false };
         }
-        return undefined;
+        // an action of another AWS resource type (access point, job, ...) is
+        // not valid in a bucket policy
+        return 'invalid';
     }
     // A wildcard action covers every action it matches
-    const pattern = compileWildcard(canonicalAction);
+    const pattern = compileWildcard(a);
     const bucket = bucketLevelActions.some(known => matchesCompiledWildcard(pattern, known));
     const object = objectLevelActions.some(known => matchesCompiledWildcard(pattern, known));
-    return bucket || object ? { bucket, object } : undefined;
+    if (bucket || object) {
+        return { bucket, object };
+    }
+    // matching only actions of other resource types, or nothing, is no action of a bucket policy
+    return 'invalid';
 }
 
 export type BucketPolicyMetadata = {
@@ -136,40 +157,74 @@ export default class BucketPolicy {
     }
 
     /**
-     * Validate that each action of each statement applies to at least one
-     * resource of its statement: a bucket action to the bucket, an object
-     * action to objects, a wildcard action to what it matches. One invalid
-     * statement, Deny included, refuses the whole policy. An action that the
-     * action maps do not know, and a statement without action, is not judged.
+     * Validate that each action of each statement exists and applies to at
+     * least one resource of its statement: a bucket action to the bucket, an
+     * object action to objects, a wildcard action to what it matches. One
+     * invalid statement, Deny included, refuses the whole policy.
      * This check is made when a policy is put, never when a stored policy is
      * loaded, so a policy stored earlier keeps working.
      * @return - contains error or empty obj
      */
     private validateActionResource(): { error?: ArsenalError } {
-        // Each distinct action is classified once per policy
-        const levels = new Map<string, ActionLevels | undefined>();
-        const levelsOf = (action: string) => {
-            if (!levels.has(action)) {
-                levels.set(action, getActionLevels(action));
-            }
-            return levels.get(action);
-        };
-        const invalid = this.policy?.Statement.some((s: any) => {
-            const actions: string[] = typeof s.Action === 'string' ? [s.Action] : s.Action;
-            const resources: string[] = typeof s.Resource === 'string' ? [s.Resource] : s.Resource;
-            const objectResource = resources.some(r => r.includes('/'));
-            const bucketResource = resources.some(r => !r.includes('/'));
-            return actions.some(action => {
-                const l = levelsOf(action);
-                return l && !((l.bucket && bucketResource) || (l.object && objectResource));
-            });
+        const refuse = (description: string) => ({
+            error: errorInstances.MalformedPolicy.customizeDescription(description),
         });
-        if (invalid) {
-            return {
-                error: errorInstances.MalformedPolicy.customizeDescription(
-                    'Action does not apply to any resource(s) in statement',
-                ),
-            };
+        // Each distinct action is classified once per policy
+        const levels = new Map<string, ActionLevels>();
+        const levelsOf = (action: string) => {
+            let l = levels.get(action);
+            if (!l) {
+                l = getActionLevels(action);
+                levels.set(action, l);
+            }
+            return l;
+        };
+        for (const s of this.policy!.Statement) {
+            for (const key of Object.keys(s)) {
+                if (!supportedStatementKeys.has(key)) {
+                    // The negated element beside the element it negates is an
+                    // error of its own on AWS
+                    const negated = key.startsWith('Not') ? key.slice(3) : '';
+                    return refuse(
+                        ['Action', 'Resource', 'Principal'].includes(negated)
+                            ? `Statement/policy already has instance of ${negated}`
+                            : 'Policy statement contains unsupported elements',
+                    );
+                }
+            }
+            const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
+            const resources = Array.isArray(s.Resource) ? s.Resource : [s.Resource];
+            if (actions.length === 0) {
+                return refuse('Missing required field Action cannot be empty!');
+            }
+            // A resource without '/' names a bucket, unless it has a wildcard:
+            // then it may name anything, and the resource check of the API
+            // refuses it with its own message.
+            let bucketResource = false;
+            let objectResource = false;
+            resources.forEach(r => {
+                if (r.includes('/')) {
+                    objectResource = true;
+                } else if (r.includes('*') || r.includes('?')) {
+                    bucketResource = true;
+                    objectResource = true;
+                } else {
+                    bucketResource = true;
+                }
+            });
+            let notApplicable = false;
+            for (const action of actions) {
+                const level = levelsOf(action);
+                if (level === 'invalid') {
+                    return refuse(INVALID_ACTION);
+                }
+                if (!((level.bucket && bucketResource) || (level.object && objectResource))) {
+                    notApplicable = true;
+                }
+            }
+            if (notApplicable) {
+                return refuse(NOT_APPLICABLE);
+            }
         }
         return {};
     }
