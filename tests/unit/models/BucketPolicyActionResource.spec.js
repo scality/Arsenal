@@ -2,12 +2,14 @@ const assert = require('assert');
 
 const BucketPolicy = require('../../../lib/models/BucketPolicy').default;
 const { actionMapBucketLevel, actionMapObjectLevel } = require('../../../lib/policyEvaluator/utils/actionMaps');
+const { isActionApplicable } = require('../../../lib/policyEvaluator/evaluator');
 const cases = require('./bucketPolicyCases.json');
 
 const B = 'arn:aws:s3:::examplebucket';
 const O = `${B}/*`;
 const notApplicable = 'Action does not apply to any resource(s) in statement';
 const invalidAction = 'Policy has invalid action';
+const log = { trace: () => {} };
 
 const statement = (Action, Resource, Effect = 'Allow') => ({ Effect, Principal: '*', Action, Resource });
 const policyOf = Statement => ({ Version: '2012-10-17', Statement });
@@ -188,6 +190,124 @@ describe('BucketPolicy: each action must apply to a resource of its statement', 
         });
     });
 
+    describe('wildcard actions cover what the policy evaluator matches', () => {
+        const names = [...bucketActions, ...objectActions];
+        const inExistingSpec = new Set(['s3:Get* on bucket', 's3:GetObject* on bucket', 's3:GetBucket* on objects']);
+        [
+            's3:Get*',
+            's3:get*',
+            's3:Put*',
+            's3:*Object',
+            's3:*Object*',
+            's3:GetObject*',
+            's3:GetBucket*',
+            's3:List*',
+            's3:Abort*',
+            's3:Bypass*',
+            's3:*Configuration',
+            's3:*Tagging',
+            's3:*Acl',
+            's3:Delete*',
+            's3:???Object',
+            's3:*Version*',
+            's3:Replicate*',
+            'scality:*',
+            'scality:*Bucket*',
+            'scality:Get*',
+            's?:GetObject',
+            's3:*Lock*',
+            's3:*?',
+            's3:Get*Object',
+        ].forEach(pattern => {
+            it(`${pattern}`, () => {
+                const onBucket = bucketActions.some(a => isActionApplicable(a, pattern, log));
+                const onObject = objectActions.some(a => isActionApplicable(a, pattern, log));
+                assert(
+                    names.some(a => isActionApplicable(a, pattern, log)),
+                    'it must match an action of the maps',
+                );
+                // three of these are already asserted by BucketPolicy.spec.js
+                if (!inExistingSpec.has(`${pattern} on bucket`)) {
+                    checkNew([statement(pattern, B)], onBucket ? undefined : notApplicable);
+                }
+                if (!inExistingSpec.has(`${pattern} on objects`)) {
+                    checkNew([statement(pattern, O)], onObject ? undefined : notApplicable);
+                }
+                checkNew([statement(pattern, [B, O])]);
+            });
+        });
+        [
+            ['s3:PutBucket*', O, false],
+            ['s3:*Accelerate*', O, false],
+            ['s3:Put*Lock*', O, false],
+        ].forEach(([pattern, resource, valid]) => {
+            const where = resource === B ? 'the bucket' : 'the objects';
+            it(`${pattern} on ${where}: ${valid ? 'accepted' : 'refused'}`, () => {
+                checkNew([statement(pattern, resource)], valid ? undefined : notApplicable);
+            });
+        });
+        it('should expand a wildcard over the AWS actions that the action maps do not hold', () => {
+            checkNew([statement('s3:*Torrent', O)]);
+            checkNew([statement('s3:*Torrent', B)], notApplicable);
+            checkNew([statement('s3:*Accelerate*', B)]);
+            checkNew([statement('s3:*Bucket*', O)]);
+        });
+        describe('a policy of 19 KB with about 700 distinct wildcard actions', () => {
+            // each pattern starts or ends a known action name and so is valid
+            const names = [...new Set([...bucketActions, ...objectActions])].filter(a => a.startsWith('s3:'));
+            const wildcards = [];
+            for (let length = 4; length < 40; length++) {
+                names.forEach(name => {
+                    if (name.length > length) {
+                        wildcards.push(`s3:*${name.slice(-length)}`);
+                        wildcards.push(`${name.slice(0, length)}*`);
+                    }
+                });
+            }
+            // the schema wants a name before the colon
+            // and a colon inside the suffix would match no name
+            const distinct = [...new Set(wildcards)].filter(a => a.includes(':') && !a.slice(4).includes(':'));
+            const bigPolicy = last => {
+                const actions = [];
+                for (let i = 0; JSON.stringify(actions).length < 19000 && i < distinct.length; i++) {
+                    actions.push(distinct[i]);
+                }
+                if (last) {
+                    actions.push(last);
+                }
+                return policyOf([statement(actions, [B, O])]);
+            };
+            // The bounds only catch a return to regular expressions that backtrack:
+            // for the third case below they take about 35 s, and the loops here
+            // take a few milliseconds, even when the code is instrumented for coverage.
+            const timeOf = policy => {
+                put(policyOf([statement('s3:Delete*Tagging', [B, O])]));
+                const start = process.hrtime.bigint();
+                const res = put(policy);
+                return { res, ms: Number(process.hrtime.bigint() - start) / 1e6 };
+            };
+            it('should accept it quickly', () => {
+                const policy = bigPolicy();
+                assert(JSON.stringify(policy).length > 19000);
+                assert(new Set(policy.Statement[0].Action).size >= 600);
+                const { res, ms } = timeOf(policy);
+                assert.strictEqual(res.error, undefined);
+                assert(ms < 1000, `took ${ms} ms`);
+            });
+            it('should refuse it quickly for an invalid last action', () => {
+                const { res, ms } = timeOf(bigPolicy('s3:Foo*'));
+                assert.strictEqual(res.error.description, invalidAction);
+                assert(ms < 1000, `took ${ms} ms`);
+            });
+            it('should answer fast to wildcards that match nothing', () => {
+                const actions = [`s3:${'*?'.repeat(40)}X`];
+                const { res, ms } = timeOf(policyOf([statement(actions, [B, O])]));
+                assert.strictEqual(res.error.description, invalidAction);
+                assert(ms < 1000, `took ${ms} ms`);
+            });
+        });
+    });
+
     describe('AWS actions that the action maps do not hold', () => {
         ['s3:ReplicateDelete', 's3:ReplicateTags', 's3:GetObjectVersionForReplication', 's3:GetObjectTorrent'].forEach(
             action => {
@@ -226,6 +346,39 @@ describe('BucketPolicy: each action must apply to a resource of its statement', 
                 checkStatements([statement(action, O)], invalidAction);
                 checkStatements([statement([action], [B, O], 'Deny')], invalidAction);
                 checkStatements([statement(['s3:GetObject', action], O)], invalidAction);
+            });
+        });
+    });
+
+    describe('case is compared as the policy evaluator compares it', () => {
+        const kelvin = '\u212a';
+        it('should not take the Kelvin sign for a k in a named action', () => {
+            const action = `s3:GetBuc${kelvin}etObjectLockConfiguration`;
+            assert.strictEqual(isActionApplicable('s3:GetBucketObjectLockConfiguration', action, log), false);
+            checkStatements([statement(action, B)], invalidAction);
+            checkStatements([statement(action.toUpperCase(), B)], invalidAction);
+        });
+        it('should not take the Kelvin sign for a k in a wildcard action', () => {
+            const action = `s3:GetBuc${kelvin}et*`;
+            assert.strictEqual(isActionApplicable('s3:GetBucketObjectLockConfiguration', action, log), false);
+            checkStatements([statement(action, B)], invalidAction);
+            checkStatements([statement('s3:GetBucke?', B)], invalidAction);
+            checkStatements([statement(`s3:GetBuc${kelvin}e?*`, B)], invalidAction);
+        });
+        it('should still accept every other case of a name', () => {
+            checkStatements([statement('s3:getbucket*', B)]);
+            checkStatements([statement('S3:GetBucketObjectLockConfigurati?n', B)]);
+        });
+        it('should not fold a letter that has two cases into the letter it replaces', () => {
+            // each string is a real action name with one letter replaced, so it
+            // would match if the dotless i or the long s were folded
+            [
+                ['s3:Li\u017ftBucket', 's3:ListBucket', B],
+                ['s3:L\u0131stBucket', 's3:ListBucket', B],
+                ['s3:GetObjectTagg\u0131ng', 's3:GetObjectTagging', O],
+            ].forEach(([action, name, resource]) => {
+                assert.strictEqual(isActionApplicable(name, action, log), false);
+                checkStatements([statement(action, resource)], invalidAction);
             });
         });
     });
