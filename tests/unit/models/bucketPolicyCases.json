@@ -202,5 +202,179 @@
                 }
             ]
         }
+    },
+    {
+        "id": "N23",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:Get*"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N24",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:List*"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N26",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:PutBucket*"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N27",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:*Object*"],
+                    "Resource": ["arn:aws:s3:::b"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N31",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:*Accelerate*"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N32",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:Put*Lock*"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q9a",
+        "name": "s3:CreateBucket* on the bucket",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:CreateBucket*",
+                    "Resource": "arn:aws:s3:::b"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q9b",
+        "name": "s3:CreateBucket* on the objects",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:CreateBucket*",
+                    "Resource": "arn:aws:s3:::b/*"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q10a",
+        "name": "s3:Create* on the bucket",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:Create*",
+                    "Resource": "arn:aws:s3:::b"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q10b",
+        "name": "s3:*Bucket on the bucket",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:*Bucket",
+                    "Resource": "arn:aws:s3:::b"
+                }
+            ]
+        }
     }
 ]
