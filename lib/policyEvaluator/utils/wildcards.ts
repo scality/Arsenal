@@ -80,8 +80,8 @@ function canonicalize(code: number): number {
 
 // Same character comparison as a regular expression with the 'i' flag and
 // without the 'u' flag.
-function sameCharIgnoreCase(a: number, b: number): boolean {
-    return a === b || canonicalize(a) === canonicalize(b);
+function sameCharIgnoreCase(first: number, second: number): boolean {
+    return first === second || canonicalize(first) === canonicalize(second);
 }
 
 /**
@@ -150,22 +150,23 @@ function tokenMatches(token: number, code: number, ignoreCase: boolean): boolean
 // Exact but slower matching, used only when the value holds a line terminator,
 // which a wildcard never matches: the greedy loop below is not exact then.
 function matchWithTerminators(tokens: CompiledWildcard, value: string, ignoreCase: boolean): boolean {
-    // reachable[j]: the characters read so far match the first j tokens
+    // reachable[tokenIndex]: the characters read so far match the first tokenIndex tokens
     let reachable = new Array<boolean>(tokens.length + 1).fill(false);
     reachable[0] = true;
-    for (let j = 0; j < tokens.length && tokens[j] === TOKEN_STAR; j++) {
-        reachable[j + 1] = true;
+    for (let tokenIndex = 0; tokenIndex < tokens.length && tokens[tokenIndex] === TOKEN_STAR; tokenIndex++) {
+        reachable[tokenIndex + 1] = true;
     }
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
+    for (let valueIndex = 0; valueIndex < value.length; valueIndex++) {
+        const code = value.charCodeAt(valueIndex);
         const next = new Array<boolean>(tokens.length + 1).fill(false);
-        for (let j = 0; j < tokens.length; j++) {
-            if (tokens[j] === TOKEN_STAR) {
+        for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex++) {
+            if (tokens[tokenIndex] === TOKEN_STAR) {
                 // the star matches nothing here, or takes this character
-                next[j + 1] = next[j] || (reachable[j + 1] && !isLineTerminator(code));
-            } else if (reachable[j]) {
-                next[j + 1] =
-                    !(tokens[j] === TOKEN_ANY && isLineTerminator(code)) && tokenMatches(tokens[j], code, ignoreCase);
+                next[tokenIndex + 1] = next[tokenIndex] || (reachable[tokenIndex + 1] && !isLineTerminator(code));
+            } else if (reachable[tokenIndex]) {
+                next[tokenIndex + 1] =
+                    !(tokens[tokenIndex] === TOKEN_ANY && isLineTerminator(code)) &&
+                    tokenMatches(tokens[tokenIndex], code, ignoreCase);
             }
         }
         reachable = next;
@@ -190,25 +191,25 @@ export function matchesCompiledWildcard(tokens: CompiledWildcard, value: string,
     if (hasLineTerminator(value)) {
         return matchWithTerminators(tokens, value, ignoreCase);
     }
-    const tLen = tokens.length;
-    const vLen = value.length;
-    let t = 0;
-    let v = 0;
+    const tokenCount = tokens.length;
+    const valueLength = value.length;
+    let tokenIndex = 0;
+    let valueIndex = 0;
     // where the last '*' of the pattern ends and how much of the value it has taken
     let afterStar = -1;
     let starEnd = 0;
-    while (v < vLen) {
-        if (t < tLen) {
-            const token = tokens[t];
+    while (valueIndex < valueLength) {
+        if (tokenIndex < tokenCount) {
+            const token = tokens[tokenIndex];
             if (token === TOKEN_STAR) {
-                t++;
-                afterStar = t;
-                starEnd = v;
+                tokenIndex++;
+                afterStar = tokenIndex;
+                starEnd = valueIndex;
                 continue;
             }
-            if (tokenMatches(token, value.charCodeAt(v), ignoreCase)) {
-                t++;
-                v++;
+            if (tokenMatches(token, value.charCodeAt(valueIndex), ignoreCase)) {
+                tokenIndex++;
+                valueIndex++;
                 continue;
             }
         }
@@ -217,13 +218,13 @@ export function matchesCompiledWildcard(tokens: CompiledWildcard, value: string,
         }
         // let the last '*' take one more character and try again
         starEnd++;
-        v = starEnd;
-        t = afterStar;
+        valueIndex = starEnd;
+        tokenIndex = afterStar;
     }
-    while (t < tLen && tokens[t] === TOKEN_STAR) {
-        t++;
+    while (tokenIndex < tokenCount && tokens[tokenIndex] === TOKEN_STAR) {
+        tokenIndex++;
     }
-    return t === tLen;
+    return tokenIndex === tokenCount;
 }
 
 /**
