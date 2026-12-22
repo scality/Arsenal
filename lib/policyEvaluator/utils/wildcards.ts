@@ -144,33 +144,10 @@ export function compileWildcard(pattern: string): CompiledWildcard {
 }
 
 function tokenMatches(token: number, code: number, ignoreCase: boolean): boolean {
-    return token === TOKEN_ANY || token === code || (ignoreCase && sameCharIgnoreCase(token, code));
-}
-
-// Exact but slower matching, used only when the value holds a line terminator,
-// which a wildcard never matches: the greedy loop below is not exact then.
-function matchWithTerminators(tokens: CompiledWildcard, value: string, ignoreCase: boolean): boolean {
-    // reachable[j]: the characters read so far match the first j tokens
-    let reachable = new Array<boolean>(tokens.length + 1).fill(false);
-    reachable[0] = true;
-    for (let j = 0; j < tokens.length && tokens[j] === TOKEN_STAR; j++) {
-        reachable[j + 1] = true;
+    if (token === TOKEN_ANY) {
+        return !isLineTerminator(code);
     }
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i);
-        const next = new Array<boolean>(tokens.length + 1).fill(false);
-        for (let j = 0; j < tokens.length; j++) {
-            if (tokens[j] === TOKEN_STAR) {
-                // the star matches nothing here, or takes this character
-                next[j + 1] = next[j] || (reachable[j + 1] && !isLineTerminator(code));
-            } else if (reachable[j]) {
-                next[j + 1] =
-                    !(tokens[j] === TOKEN_ANY && isLineTerminator(code)) && tokenMatches(tokens[j], code, ignoreCase);
-            }
-        }
-        reachable = next;
-    }
-    return reachable[tokens.length];
+    return token === code || (ignoreCase && sameCharIgnoreCase(token, code));
 }
 
 /**
@@ -186,9 +163,6 @@ export function matchesCompiledWildcard(tokens: CompiledWildcard, value: string,
     // expression test does (undefined is "undefined")
     if (typeof value !== 'string') {
         value = String(value);
-    }
-    if (hasLineTerminator(value)) {
-        return matchWithTerminators(tokens, value, ignoreCase);
     }
     const tLen = tokens.length;
     const vLen = value.length;
@@ -212,10 +186,11 @@ export function matchesCompiledWildcard(tokens: CompiledWildcard, value: string,
                 continue;
             }
         }
-        if (afterStar === -1) {
+        // Let the last '*' take one more character and try again. It never takes
+        // a line terminator, and then no earlier '*' could reach past it either.
+        if (afterStar === -1 || isLineTerminator(value.charCodeAt(starEnd))) {
             return false;
         }
-        // let the last '*' take one more character and try again
         starEnd++;
         v = starEnd;
         t = afterStar;
