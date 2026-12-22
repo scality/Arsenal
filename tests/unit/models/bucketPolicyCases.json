@@ -1,0 +1,189 @@
+[
+    {
+        "id": "K4",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:ListBucket", "s3:GetObject"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "K13",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:ListBucket", "s3:GetObject"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N1",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:PutBucketVersioning"],
+                    "Resource": ["arn:aws:s3:::b"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N2",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:PutBucketVersioning"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N3",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:PutBucketVersioning"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N4",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:ListBucket"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N5",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:PutBucketObjectLockConfiguration"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N6",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:GetBucketObjectLockConfiguration"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N8",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:GetObject"],
+                    "Resource": ["arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N9",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:GetObject"],
+                    "Resource": ["arn:aws:s3:::b/key"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "N11",
+        "source": "AWS, 2026-12-21",
+        "aws": "accept",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statement0",
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": ["s3:GetObject"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    }
+]

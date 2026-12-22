@@ -1,6 +1,7 @@
 const assert = require('assert');
 
 const BucketPolicy = require('../../../lib/models/BucketPolicy').default;
+const cases = require('./bucketPolicyCases.json');
 
 const B = 'arn:aws:s3:::examplebucket';
 const O = `${B}/*`;
@@ -28,6 +29,24 @@ function check(policy, expectedError) {
 const checkStatements = (statements, expectedError) => check(policyOf(statements), expectedError);
 
 describe('BucketPolicy: each action must apply to a resource of its statement', () => {
+    describe('policies run on AWS on 2026-12-21', () => {
+        cases.forEach(c => {
+            const expected = c.arsenal || c.aws;
+            it(`${c.id}: AWS ${c.aws}s${c.arsenal ? `, S3C ${c.arsenal}s` : ''} ${c.name || ''} ${JSON.stringify(
+                c.policy.Statement,
+            ).slice(0, 90)}`, () => {
+                assert.strictEqual(c.source, 'AWS, 2026-12-21');
+                const res = put(c.policy);
+                assert.strictEqual(!res.error, expected === 'accept', res.error && res.error.description);
+                // the text of the refusal is AWS's own, unless S3C answers differently
+                if (res.error && !c.arsenal) {
+                    assert.strictEqual(res.error.is.MalformedPolicy, true);
+                    assert.strictEqual(res.error.description, c.awsMessage);
+                }
+            });
+        });
+    });
+
     describe('statements', () => {
         it('should refuse a bucket action and an object action on the bucket only', () => {
             checkStatements([statement(['s3:ListBucket', 's3:GetObject'], B)], notApplicable);
