@@ -127,19 +127,19 @@ describe('matchesWildcard', () => {
         // Build a value that the pattern may match, so that matches are frequent
         function valueFor(rand, pattern) {
             let out = '';
-            for (let i = 0; i < pattern.length; i++) {
-                const c = pattern[i];
-                if (c === '*') {
-                    for (let n = Math.floor(rand() * 3); n > 0; n--) {
+            for (let patternIndex = 0; patternIndex < pattern.length; patternIndex++) {
+                const patternChar = pattern[patternIndex];
+                if (patternChar === '*') {
+                    for (let extra = Math.floor(rand() * 3); extra > 0; extra--) {
                         out += pick(rand, valueChars);
                     }
-                } else if (c === '?') {
+                } else if (patternChar === '?') {
                     out += pick(rand, valueChars);
-                } else if (pattern.startsWith('${', i) && pattern[i + 3] === '}') {
-                    out += pattern[i + 2];
-                    i += 3;
+                } else if (pattern.startsWith('${', patternIndex) && pattern[patternIndex + 3] === '}') {
+                    out += pattern[patternIndex + 2];
+                    patternIndex += 3;
                 } else {
-                    out += rand() < 0.1 ? pick(rand, valueChars) : c;
+                    out += rand() < 0.1 ? pick(rand, valueChars) : patternChar;
                 }
             }
             return out;
@@ -151,9 +151,9 @@ describe('matchesWildcard', () => {
                 let matches = 0;
                 let differences = 0;
                 const examples = [];
-                for (let n = 0; n < 60000; n++) {
+                for (let pairIndex = 0; pairIndex < 60000; pairIndex++) {
                     let pattern = '';
-                    for (let k = Math.floor(rand() * 9); k > 0; k--) {
+                    for (let piecesLeft = Math.floor(rand() * 9); piecesLeft > 0; piecesLeft--) {
                         pattern += pick(rand, pieces);
                     }
                     const value =
@@ -208,9 +208,13 @@ describe('matchesWildcard', () => {
         });
         it('through isActionApplicable', () => {
             const ms = timeOf(() => {
-                [10, 20].forEach(n => {
+                [10, 20].forEach(repeatCount => {
                     assert.strictEqual(
-                        isActionApplicable('s3:PutBucketObjectLockConfiguration', `s3:${'*?'.repeat(n)}X`, log),
+                        isActionApplicable(
+                            's3:PutBucketObjectLockConfiguration',
+                            `s3:${'*?'.repeat(repeatCount)}X`,
+                            log,
+                        ),
                         false,
                     );
                 });
