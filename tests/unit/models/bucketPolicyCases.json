@@ -554,5 +554,159 @@
                 }
             ]
         }
+    },
+    {
+        "id": "K8",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Action does not apply to any resource(s) in statement",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": ["arn:aws:s3:::b"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q2",
+        "name": "NotAction beside Action",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Statement/policy already has instance of Action",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": "arn:aws:s3:::b/*",
+                    "NotAction": "s3:PutObject"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q3a",
+        "name": "NotResource beside Resource",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Statement/policy already has instance of Resource",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": "arn:aws:s3:::b/*",
+                    "NotResource": "arn:aws:s3:::b/private/*"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q3b",
+        "name": "NotPrincipal beside Principal",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Statement/policy already has instance of Principal",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": "arn:aws:s3:::b/*",
+                    "NotPrincipal": {
+                        "AWS": "arn:aws:iam::123456789012:root"
+                    }
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q6a",
+        "name": "s3:GetObject on arn:aws:s3:::b*",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid resource",
+        "arsenal": "accept",
+        "note": "the policy passes this check and is refused by the resource check of the API",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:GetObject",
+                    "Resource": "arn:aws:s3:::b*"
+                }
+            ]
+        }
+    },
+    {
+        "id": "Q6b",
+        "name": "s3:ListBucket on arn:aws:s3:::b*",
+        "source": "AWS, 2026-12-21",
+        "aws": "refuse",
+        "awsMessage": "Policy has invalid resource",
+        "arsenal": "accept",
+        "note": "the policy passes this check and is refused by the resource check of the API",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": "*",
+                    "Action": "s3:ListBucket",
+                    "Resource": "arn:aws:s3:::b*"
+                }
+            ]
+        }
+    },
+    {
+        "id": "I2",
+        "name": "Deny s3:GetBucketObjectLockConfiguration on the bucket and its objects",
+        "source": "AWS, 2026-12-22",
+        "aws": "accept",
+        "note": "the Allow statement of this action on the bucket and its objects, as an end-to-end bucket-policy test sends it, is row N6",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statementid1234",
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": ["s3:GetBucketObjectLockConfiguration"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
+    },
+    {
+        "id": "I4",
+        "name": "Deny s3:PutBucketObjectLockConfiguration on the bucket and its objects",
+        "source": "AWS, 2026-12-22",
+        "aws": "accept",
+        "note": "the Allow statement of this action on the bucket and its objects, as an end-to-end bucket-policy test sends it, is row N5",
+        "policy": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "statementid1234",
+                    "Effect": "Deny",
+                    "Principal": "*",
+                    "Action": ["s3:PutBucketObjectLockConfiguration"],
+                    "Resource": ["arn:aws:s3:::b", "arn:aws:s3:::b/*"]
+                }
+            ]
+        }
     }
 ]
