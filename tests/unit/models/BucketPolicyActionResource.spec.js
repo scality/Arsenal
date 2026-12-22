@@ -1,6 +1,7 @@
 const assert = require('assert');
 
 const BucketPolicy = require('../../../lib/models/BucketPolicy').default;
+const { actionMapBucketLevel, actionMapObjectLevel } = require('../../../lib/policyEvaluator/utils/actionMaps');
 const cases = require('./bucketPolicyCases.json');
 
 const B = 'arn:aws:s3:::examplebucket';
@@ -28,7 +29,96 @@ function check(policy, expectedError) {
 }
 const checkStatements = (statements, expectedError) => check(policyOf(statements), expectedError);
 
+// CreateBucket cannot be granted by a bucket policy
+const notInPolicy = action => action.toLowerCase() === 's3:createbucket';
+const bucketActions = [...new Set(Object.values(actionMapBucketLevel))].filter(a => !notInPolicy(a));
+const objectActions = [...new Set(Object.values(actionMapObjectLevel))];
+
+// A policy that the fixture holds is not asserted a second time here
+const keyOf = policy => {
+    const [first, ...more] = [].concat(policy.Statement);
+    if (more.length || !Array.isArray(policy.Statement)) {
+        return undefined;
+    }
+    // every key of the statement counts, but the Sid, which the check ignores
+    const relative = resource => resource.replace(/^arn:aws:s3:::b(?=\/|$)/, B);
+    const normal = { ...first };
+    delete normal.Sid;
+    if ('Action' in normal) {
+        normal.Action = [].concat(normal.Action).sort();
+    }
+    if ('Resource' in normal) {
+        normal.Resource = [].concat(normal.Resource).map(relative).sort();
+    }
+    return JSON.stringify(Object.entries(normal).sort(([a], [b]) => (a < b ? -1 : 1)));
+};
+const held = new Set(cases.map(c => keyOf(c.policy)).filter(Boolean));
+const checkNew = (statements, expectedError) => {
+    const key = keyOf(policyOf(statements));
+    if (!key || !held.has(key)) {
+        checkStatements(statements, expectedError);
+    }
+};
+
 describe('BucketPolicy: each action must apply to a resource of its statement', () => {
+    describe('every action of the action maps', () => {
+        // these actions are already asserted on the bucket, and on the objects, by BucketPolicy.spec.js
+        const alreadyOnBucket = new Set([
+            's3:GetBucketLocation',
+            's3:GetBucketObjectLockConfiguration',
+            's3:PutBucketObjectLockConfiguration',
+            'scality:ListBucketOptionalObjectAttributes',
+            's3:BypassGovernanceRetention',
+            's3:AbortMultipartUpload',
+            's3:GetObject',
+        ]);
+        const alreadyOnObjects = new Set([
+            's3:GetBucketLocation',
+            's3:GetBucketObjectLockConfiguration',
+            's3:PutBucketObjectLockConfiguration',
+            'scality:ListBucketOptionalObjectAttributes',
+            's3:BypassGovernanceRetention',
+        ]);
+        const variants = action => [action, action.toLowerCase(), action.toUpperCase()];
+        bucketActions.forEach(action =>
+            variants(action).forEach(a => {
+                it(`${a} applies to the bucket only`, () => {
+                    if (!alreadyOnBucket.has(a)) {
+                        checkNew([statement(a, B)]);
+                    }
+                    if (!alreadyOnObjects.has(a)) {
+                        checkNew([statement([a], [O])], notApplicable);
+                    }
+                    checkNew([statement(a, `${B}/prefix/key`)], notApplicable);
+                    checkNew([statement(a, [B, O])]);
+                    checkNew([statement(a, [O, B])]);
+                });
+            }),
+        );
+        objectActions.forEach(action =>
+            variants(action).forEach(a => {
+                it(`${a} applies to objects only`, () => {
+                    if (!alreadyOnBucket.has(a)) {
+                        checkNew([statement(a, B)], notApplicable);
+                    }
+                    if (!alreadyOnObjects.has(a)) {
+                        checkNew([statement([a], [O])]);
+                    }
+                    checkNew([statement(a, `${B}/prefix/key`)]);
+                    checkNew([statement(a, [B, O])]);
+                    checkNew([statement(a, [O, B])]);
+                });
+            }),
+        );
+        it('has no action at both levels', () => {
+            const bucketNames = new Set(bucketActions.map(a => a.toLowerCase()));
+            assert.deepStrictEqual(
+                objectActions.filter(a => bucketNames.has(a.toLowerCase())),
+                [],
+            );
+        });
+    });
+
     describe('policies run on AWS on 2026-12-21', () => {
         cases.forEach(c => {
             const expected = c.arsenal || c.aws;
@@ -96,6 +186,26 @@ describe('BucketPolicy: each action must apply to a resource of its statement', 
                 checkStatements([statement(action, [B, O])]);
             });
         });
+    });
+
+    describe('AWS actions that the action maps do not hold', () => {
+        ['s3:ReplicateDelete', 's3:ReplicateTags', 's3:GetObjectVersionForReplication', 's3:GetObjectTorrent'].forEach(
+            action => {
+                it(`${action} applies to objects`, () => {
+                    checkStatements([statement(action, O)]);
+                    checkStatements([statement(action, B)], notApplicable);
+                    checkStatements([statement(['s3:ReplicateObject', action], O)]);
+                });
+            },
+        );
+        ['s3:GetAccelerateConfiguration', 's3:PutBucketPublicAccessBlock', 's3:PutInventoryConfiguration'].forEach(
+            action => {
+                it(`${action} applies to the bucket`, () => {
+                    checkStatements([statement(action, B)]);
+                    checkStatements([statement(action, O)], notApplicable);
+                });
+            },
+        );
     });
 
     describe('actions of other AWS resource types', () => {
