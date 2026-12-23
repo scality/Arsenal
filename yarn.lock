@@ -4788,6 +4788,19 @@ joi@^18.0.1:
     "@hapi/topo" "^6.0.2"
     "@standard-schema/spec" "^1.1.0"
 
+joi@^18.3.2:
+  version "18.3.2"
+  resolved "https://registry.yarnpkg.com/joi/-/joi-18.3.2.tgz#ca16b431106d9af32a0436aff474d3992230c788"
+  integrity sha512-iUivApKYw5GpZmq2Sy6El99j7noo8QSUFZlyQtr3HCkosC/b5wKF6/Y3teiHIlaM8WI38sAT3P+51rB0lhAhJA==
+  dependencies:
+    "@hapi/address" "^5.1.1"
+    "@hapi/formula" "^3.0.2"
+    "@hapi/hoek" "^11.0.7"
+    "@hapi/pinpoint" "^2.0.1"
+    "@hapi/tlds" "^1.1.1"
+    "@hapi/topo" "^6.0.2"
+    "@standard-schema/spec" "^1.1.0"
+
 js-tokens@^4.0.0:
   version "4.0.0"
   resolved "https://registry.yarnpkg.com/js-tokens/-/js-tokens-4.0.0.tgz#19203fb59991df98e3a287050d4647cdeaf32499"
@@ -6343,13 +6356,13 @@ sprintf-js@~1.0.2:
   resolved "https://registry.yarnpkg.com/sprintf-js/-/sprintf-js-1.0.3.tgz#04e6926f662895354f3dd015203633b857297e2c"
   integrity sha512-D9cPgkvLlV3t3IzL0D0YLvGA9Ahk4PcvVwUbN0dSGr1aP0Nrt4AEnTUbuGvquEC0mA64Gqt1fzirlRs5ibXx8g==
 
-"sproxydclient@github:scality/sproxydclient#8.2.3":
-  version "8.2.3"
-  resolved "https://codeload.github.com/scality/sproxydclient/tar.gz/31cdab50c1c17104d8f009be87a2863df6a697a6"
+"sproxydclient@github:scality/sproxydclient#8.2.4":
+  version "8.2.4"
+  resolved "https://codeload.github.com/scality/sproxydclient/tar.gz/790a88ae22b52938c44933b693e2debb46e6e027"
   dependencies:
     async "^3.2.6"
     httpagent "github:scality/httpagent#1.1.1"
-    werelogs scality/werelogs#8.2.5
+    werelogs "scality/werelogs#semver:^8.3.0"
 
 ssri@^12.0.0:
   version "12.0.0"
@@ -6824,12 +6837,13 @@ webidl-conversions@^7.0.0:
   resolved "https://registry.yarnpkg.com/webidl-conversions/-/webidl-conversions-7.0.0.tgz#256b4e1882be7debbf01d05f0aa2039778ea080a"
   integrity sha512-VwddBukDzu71offAQR975unBIGqfKZpM+8ZX6ySk8nYhVoo5CYaZyzt3YBvYtRtO+aoGlqxPg/B87NGVZ/fu6g==
 
-"werelogs@github:scality/werelogs#8.2.2", werelogs@scality/werelogs#8.2.5:
-  version "8.2.5"
-  uid "41188826d661227f98ebaaeda7df5e5862809bc7"
-  resolved "https://codeload.github.com/scality/werelogs/tar.gz/41188826d661227f98ebaaeda7df5e5862809bc7"
+"werelogs@github:scality/werelogs#8.2.2", werelogs@scality/werelogs#8.3.0, "werelogs@scality/werelogs#semver:^8.3.0":
+  version "8.3.0"
+  uid e6549941954e4e1d666992dea7fae44ea4089aa3
+  resolved "https://codeload.github.com/scality/werelogs/tar.gz/e6549941954e4e1d666992dea7fae44ea4089aa3"
   dependencies:
     fast-safe-stringify "^2.1.1"
+    joi "^18.3.2"
     safe-json-stringify "^1.2.0"
 
 "whatwg-url@^14.1.0 || ^13.0.0":
