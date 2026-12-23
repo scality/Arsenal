@@ -15,6 +15,15 @@ const checkArnMatch = require('../../../../lib/policyEvaluator/utils/checkArnMat
 
 const log = { trace: () => {} };
 
+// Small deterministic generator, so that a failure can be replayed
+function random(seed) {
+    let state = seed;
+    return () => {
+        state = (state * 1664525 + 1013904223) % 4294967296;
+        return state / 4294967296;
+    };
+}
+
 describe('matchesWildcard', () => {
     [
         ['abc', 'abc', true],
@@ -66,6 +75,104 @@ describe('matchesWildcard', () => {
         assert.strictEqual(matchesWildcard('s3:getobject', 's3:GetObject'), false);
         assert.strictEqual(matchesWildcard('s3:getobject', 's3:GetObject', true), true);
         assert.strictEqual(matchesWildcard('s3:GET*', 's3:getobject', true), true);
+    });
+
+    describe('gives the same answer as the regular expression of handleWildcards', () => {
+        const pieces = [
+            'a',
+            'b',
+            'A',
+            'B',
+            '*',
+            '?',
+            '*',
+            '?',
+            '.',
+            '$',
+            '{',
+            '}',
+            '${*}',
+            '${?}',
+            '${$}',
+            '\n',
+            '\r',
+            'é',
+            'É',
+            '\u212a',
+            'k',
+        ];
+        const valueChars = [
+            'a',
+            'b',
+            'A',
+            'B',
+            '.',
+            '$',
+            '*',
+            '?',
+            '{',
+            '}',
+            '\n',
+            '\r',
+            '\u2028',
+            '\u2029',
+            'é',
+            'É',
+            '\u212a',
+            'k',
+            'K',
+        ];
+        const pick = (rand, list) => list[Math.floor(rand() * list.length)];
+
+        // Build a value that the pattern may match, so that matches are frequent
+        function valueFor(rand, pattern) {
+            let out = '';
+            for (let i = 0; i < pattern.length; i++) {
+                const c = pattern[i];
+                if (c === '*') {
+                    for (let n = Math.floor(rand() * 3); n > 0; n--) {
+                        out += pick(rand, valueChars);
+                    }
+                } else if (c === '?') {
+                    out += pick(rand, valueChars);
+                } else if (pattern.startsWith('${', i) && pattern[i + 3] === '}') {
+                    out += pattern[i + 2];
+                    i += 3;
+                } else {
+                    out += rand() < 0.1 ? pick(rand, valueChars) : c;
+                }
+            }
+            return out;
+        }
+
+        [false, true].forEach(ignoreCase => {
+            it(`on 60 000 generated pairs, ${ignoreCase ? 'ignoring' : 'keeping'} case`, () => {
+                const rand = random(ignoreCase ? 7 : 3);
+                let matches = 0;
+                let differences = 0;
+                const examples = [];
+                for (let n = 0; n < 60000; n++) {
+                    let pattern = '';
+                    for (let k = Math.floor(rand() * 9); k > 0; k--) {
+                        pattern += pick(rand, pieces);
+                    }
+                    const value =
+                        rand() < 0.7
+                            ? valueFor(rand, pattern)
+                            : Array.from({ length: Math.floor(rand() * 9) }, () => pick(rand, valueChars)).join('');
+                    const expected = new RegExp(handleWildcards(pattern), ignoreCase ? 'i' : '').test(value);
+                    if (expected) {
+                        matches++;
+                    }
+                    if (matchesWildcard(pattern, value, ignoreCase) !== expected) {
+                        differences++;
+                        examples.push(JSON.stringify([pattern, value]));
+                    }
+                }
+                assert(matches > 5000, `only ${matches} pairs match: the generator is too weak`);
+                assert.strictEqual(differences, 0, `differences: ${examples.slice(0, 5).join(' ')}`);
+            });
+        });
     });
 
     // The bounds only catch a return to backtracking: a regular expression of
