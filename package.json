@@ -1,6 +1,6 @@
 {
     "name": "@scality/arsenal",
-    "version": "8.7.13",
+    "version": "8.7.14",
     "engines": {
         "node": ">=22"
     },
@@ -63,10 +63,10 @@
         "simple-glob": "^0.2.0",
         "socket.io": "^4.8.0",
         "socket.io-client": "^4.8.0",
-        "sproxydclient": "github:scality/sproxydclient#8.2.3",
+        "sproxydclient": "github:scality/sproxydclient#8.2.4",
         "utf8": "^3.0.0",
         "uuid": "^11.1.0",
-        "werelogs": "scality/werelogs#8.2.5",
+        "werelogs": "scality/werelogs#8.3.0",
         "xml2js": "^0.6.2"
     },
     "optionalDependencies": {
@@ -142,7 +142,7 @@
     },
     "resolutions": {
         "tar": "^7.5.6",
-        "werelogs": "scality/werelogs#8.2.5"
+        "werelogs": "scality/werelogs#8.3.0"
     },
     "nyc": {
         "tempDirectory": "coverage",
