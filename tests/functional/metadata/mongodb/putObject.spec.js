@@ -4,7 +4,6 @@ const { promisify } = require('util');
 const sinon = require('sinon');
 const werelogs = require('werelogs');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
-const { Server } = require('mongodb/lib/sdam/server');
 const { errors, versioning } = require('../../../../index');
 const logger = new werelogs.Logger('MongoClientInterface', 'debug', 'debug');
 const BucketInfo = require('../../../../lib/models/BucketInfo').default;
@@ -77,6 +76,8 @@ describe('MongoClientInterface:metadata.putObjectMD', () => {
                     },
                 };
                 metadata = new MetadataWrapper(IMPL_NAME, opts, null, logger);
+                // emit the commandStarted events of the commands sent to the server
+                metadata.client.mongoUrl += '&monitorCommands=true';
                 metadata.setup(done);
             });
         });
@@ -505,14 +506,17 @@ describe('MongoClientInterface:metadata.putObjectMD', () => {
                     const put = promisify(metadata.putObjectMD).bind(metadata);
                     const params = { versioning: true, versionId: null, repairMaster: null };
                     await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME }, params, logger);
-                    // every write command reaching the server
-                    const command = sinon.spy(Server.prototype, 'command');
+                    const commands = [];
+                    const onCommand = event => commands.push(event.commandName);
+                    metadata.client.client.on('commandStarted', onCommand);
 
-                    await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME, isDeleteMarker }, params, logger);
+                    try {
+                        await put(BUCKET_NAME, OBJECT_NAME, { key: OBJECT_NAME, isDeleteMarker }, params, logger);
+                    } finally {
+                        metadata.client.client.off('commandStarted', onCommand);
+                    }
 
-                    const writes = command.args
-                        .map(([operation]) => operation.commandName)
-                        .filter(name => ['insert', 'update', 'delete', 'bulkWrite'].includes(name));
+                    const writes = commands.filter(name => ['insert', 'update', 'delete', 'bulkWrite'].includes(name));
                     assert.deepStrictEqual(writes, ['bulkWrite']);
                     const masterDeleted = isDeleteMarker && variation.vFormat === 'v1';
                     assert.strictEqual(await collection.countDocuments(), masterDeleted ? 2 : 3);
