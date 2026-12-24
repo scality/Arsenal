@@ -167,6 +167,55 @@ function markObjectDeletedOperation(
 }
 
 /**
+ * Builds the write turning the master into a placeholder (PHD) when it holds
+ * the version being deleted, or already is a placeholder. Any other master is
+ * left untouched, so the outcome tells the state of the master: modified when
+ * it became a placeholder, only matched when it holds another version, not
+ * matched when it is absent.
+ *
+ * A master marked as deleted is matched as well and reset: its version is the
+ * one being deleted, or it is a placeholder another request is deleting, which
+ * this one now owns.
+ *
+ * @param namespace collection the object lives in, as `<database>.<collection>`
+ * @param masterKey master key
+ * @param versionId version being deleted
+ * @param placeholderVersionId unique version id identifying the placeholder
+ * @return bulkWrite operation
+ */
+function placeholderMasterOperation(
+    namespace: string,
+    masterKey: string,
+    versionId: string,
+    placeholderVersionId: string,
+): ClientBulkWriteModel<ObjectNamespaces> {
+    return {
+        name: 'updateOne',
+        namespace,
+        filter: { _id: masterKey },
+        update: [
+            {
+                $set: {
+                    value: {
+                        $cond: [
+                            { $or: [{ $eq: ['$value.versionId', versionId] }, { $eq: ['$value.isPHD', true] }] },
+                            {
+                                $mergeObjects: [
+                                    '$value',
+                                    { isPHD: true, versionId: placeholderVersionId, deleted: false },
+                                ],
+                            },
+                            '$value',
+                        ],
+                    },
+                },
+            },
+        ],
+        upsert: false,
+    };
+}
+
+/**
  * Builds the BucketInfo out of a metastore document: quota and Veeam capacity
  * are stored as Long, and have to be converted back to strings.
  */
@@ -859,6 +908,12 @@ class MongoClientInterface {
                     }
                     const objDoc = doc.obj[0];
                     if (!objDoc && params?.versionId) {
+                        return cb(null, { bucket });
+                    }
+                    // Versioning, once configured, can only be suspended, not removed: a
+                    // bucket without a configuration has never held a version behind a
+                    // missing master, so there is nothing to look up.
+                    if (!objDoc && !doc.value.versioningConfiguration) {
                         return cb(null, { bucket });
                     }
                     // No master found: the object either does not exist, or its
@@ -1787,7 +1842,7 @@ class MongoClientInterface {
         cb: ArsenalCallback<ObjectMDData>,
     ) {
         const c = this.getCollection<ObjectMetastoreDocument>(bucketName);
-        const nonLocalizedFilter = params?.hideNonLocalizedVersions ? this.nonLocalizedQuery : null;
+        const hideNonLocalized = params?.hideNonLocalizedVersions && this.nonLocalizedLocations.size > 0;
         const knownVFormat = this.getKnownBucketVFormat(bucketName);
         return async.waterfall(
             [
@@ -1827,14 +1882,18 @@ class MongoClientInterface {
                         const key = params?.versionId
                             ? formatVersionKey(objName, params.versionId, knownVFormat)
                             : formatMasterKey(objName, knownVFormat);
-                        const doc = await c.findOne(
-                            {
-                                _id: key,
-                                ...NOT_DELETED_FILTER,
-                                ...nonLocalizedFilter,
-                            },
-                            {},
-                        );
+                        // Query on _id alone so MongoDB can use its EXPRESS_IXSCAN plan:
+                        // NOT_DELETED_FILTER and the non-localized filter are applied here instead.
+                        const doc = await c.findOne({ _id: key }, {});
+                        const value = doc?.value;
+                        if (
+                            (value?.deleted !== undefined && value?.deleted !== null && value?.deleted !== false) ||
+                            (hideNonLocalized &&
+                                value?.dataStoreName !== undefined &&
+                                this.nonLocalizedLocations.has(value.dataStoreName))
+                        ) {
+                            return { vFormat: knownVFormat, doc: null };
+                        }
                         return { vFormat: knownVFormat, doc };
                     } catch (err) {
                         log.error('getObject: error getting object', {
@@ -2042,67 +2101,27 @@ class MongoClientInterface {
             })
             .limit(1)
             .toArray()
-            .then(keys => {
-                if (keys.length === 0) {
-                    return cb(errors.NoSuchKey);
-                }
-                MongoUtils.unserialize(keys[0].value);
-                return cb(null, keys[0].value);
-            })
-            .catch(err => {
-                log.error('getLatestVersion: error getting latest version', { error: err.message });
-                return cb(errors.InternalError);
-            });
-    }
-
-    /**
-     * Check if a version is the latest localized version, the one an absent or
-     * placeholder master resolves to. Bounding the range at the version itself
-     * stops the query at the first newer localized version, and makes it a miss
-     * right away for the versions a master can never point at, like the
-     * non-localized ones.
-     * @param {Object} c collection
-     * @param {String} objName object name
-     * @param {String} versionId version to check
-     * @param {String} vFormat bucket version format
-     * @param {Object} log logger
-     * @param {Function} cb callback
-     * @return {undefined}
-     */
-    isLatestLocalizedVersion(
-        c: Collection<ObjectMetastoreDocument>,
-        objName: string,
-        versionId: string,
-        vFormat: string,
-        log: werelogs.Logger,
-        cb: ArsenalCallback<boolean>,
-    ) {
-        const versionKey = formatVersionKey(objName, versionId, vFormat);
-        const firstKey =
-            vFormat === BUCKET_VERSIONS.v0
-                ? formatMasterKey(objName, vFormat)
-                : formatVersionKey(objName, VID_NONE, vFormat);
-        c.find(
-            {
-                _id: {
-                    $gt: firstKey,
-                    $lte: versionKey,
+            .then(
+                keys => {
+                    if (keys.length === 0) {
+                        return cb(errors.NoSuchKey);
+                    }
+                    try {
+                        MongoUtils.unserialize(keys[0].value);
+                    } catch (err) {
+                        log.error('getLatestVersion: error reading latest version', {
+                            error: (err as Error).message,
+                        });
+                        return cb(errors.InternalError);
+                    }
+                    return cb(null, keys[0].value);
                 },
-                ...NOT_DELETED_FILTER,
-                ...this.nonLocalizedQuery,
-            },
-            { projection: { _id: 1 } },
-        )
-            .sort({
-                _id: 1,
-            })
-            .limit(1)
-            .toArray()
-            .then(keys => cb(null, keys[0]?._id === versionKey))
-            .catch(err => {
-                log.error('isLatestLocalizedVersion: error getting latest version', { error: err.message });
-                return cb(errors.InternalError);
-            });
+                // a rejection handler, not a catch: a throw from cb must not call it again
+                err => {
+                    log.error('getLatestVersion: error getting latest version', { error: err.message });
+                    return cb(errors.InternalError);
+                },
+            );
     }
 
     /**
@@ -2274,168 +2293,84 @@ class MongoClientInterface {
     }
 
     /**
-     * Delete object when versioning is enabled and the version is
-     * master. In this case we sequentially update the master with a
-     * PHD flag (placeholder) and a unique non-existing version THEN
-     * we delete the specified versioned object. THEN we try to delete
-     * or repair the PHD we just created
+     * Restores the master after deleting a version while it was absent: the
+     * version may have been the latest one, typically a delete marker in v1,
+     * and the version now latest may need a master. A placeholder is written,
+     * to be repaired like the one left by deleting the version a master holds.
      * @param {Object} c collection
      * @param {String} bucketName bucket name
      * @param {String} objName object name
      * @param {Object} params params
-     * @param {String} params.versionId object version
+     * @param {String} params.versionId deleted version
      * @param {String} params.vFormat object key format
      * @param {Object} log logger
      * @param {Function} cb callback
-     * @param {String} [originOp=s3:ObjectRemoved:Delete] origin operation
-     * @param {Object} [traceContext] trace context of the request
      * @return {undefined}
      */
-    deleteObjectVerMaster(
+    restoreAbsentMaster(
         c: Collection<ObjectMetastoreDocument>,
         bucketName: string,
         objName: string,
         params: ObjectMDOperationParams,
         log: werelogs.Logger,
         cb: ArsenalCallback<void>,
-        originOp = 's3:ObjectRemoved:Delete',
-        traceContext?: ObjectMDData['traceContext'],
     ) {
-        const masterKey = formatMasterKey(objName, params.vFormat);
-        const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
-        const _vid = generateVersionId(this.instanceId, this.replicationGroupId);
-        // shared by the version and placeholder deletes, whose events are
-        // matched against each other downstream
-        const token = uuidv4();
-        const operations: ClientBulkWriteModel<ObjectNamespaces>[] = [
-            {
-                name: 'updateOne',
-                namespace: c.namespace,
-                // Can't filter out objects with deletiong flag
-                // as it will try and recreate an object with the same _id
-                // instead we reset the flag to false, the data might be
-                // inconsistent with the current state of the object but
-                // this is not an issue as the object is in a temporary
-                // placeholder (PHD) state
-                filter: { _id: masterKey },
-                update: {
-                    $set: {
-                        '_id': masterKey,
-                        'value.isPHD': true,
-                        'value.versionId': _vid,
-                        'value.deleted': false,
-                    },
-                },
-                upsert: true,
-            },
-            markObjectDeletedOperation(c.namespace, versionKey, {}, token, originOp, traceContext),
-            {
-                name: 'deleteOne',
-                namespace: c.namespace,
-                filter: { '_id': versionKey, 'value.deleted': token },
-            },
-        ];
-        // a single ordered command: the version is only deleted once the
-        // placeholder is in place
-        this.client.bulkWrite<ObjectNamespaces>(operations, { ordered: true, verboseResults: true }).then(
-            result => {
-                const placeholder = result.updateResults?.get(0);
-                if (!placeholder?.matchedCount && !placeholder?.didUpsert) {
-                    log.error('deleteObjectVerMaster: placeholder master was not written', {
-                        bucket: bucketName,
-                        key: objName,
-                    });
-                    return cb(errors.InternalError);
-                }
-                // a version not found is expected for a versioning suspended
-                // object, but one marked by this call must have been deleted
-                const marked = result.updateResults?.get(1)?.matchedCount;
-                const deleted = result.deleteResults?.get(2)?.deletedCount;
-                if (marked && !deleted) {
-                    log.error('deleteObjectVerMaster: marked version was not deleted', {
-                        bucket: bucketName,
-                        key: objName,
-                    });
-                    return cb(errors.InternalError);
-                }
-                return this.deleteOrRepairPHD(
-                    c,
-                    bucketName,
-                    objName,
-                    { versionId: _vid },
-                    params.vFormat,
-                    token,
-                    originOp,
-                    traceContext,
-                    log,
-                    cb,
-                );
-            },
-            err => {
-                // operations following a failed one are not run: the placeholder
-                // may be left in place over a version that was not deleted
-                log.error('deleteObjectVerMaster: error deleting the object', {
+        this.getLatestVersion(c, objName, params.vFormat, log, (err, latest?) => {
+            if (err?.is.NoSuchKey) {
+                return cb(null);
+            }
+            if (err) {
+                log.error('restoreAbsentMaster: error getting latest version', {
                     error: err.message,
                     bucket: bucketName,
                     key: objName,
                 });
-                return cb(errors.InternalError);
-            },
-        );
-    }
-
-    /**
-     * Delete object when versioning is enabled and the version is
-     * not master. It is a straight-forward atomic delete
-     * @param {Object} c collection
-     * @param {String} bucketName bucket name
-     * @param {String} objName object name
-     * @param {Object} params params
-     * @param {String} params.versionId object version
-     * @param {String} params.vFormat object key format
-     * @param {Object} log logger
-     * @param {Function} cb callback
-     * @param {String} [originOp=s3:ObjectRemoved:Delete] origin operation
-     * @param {Object} [traceContext] trace context of the request
-     * @return {undefined}
-     */
-    deleteObjectVerNotMaster(
-        c: Collection<ObjectMetastoreDocument>,
-        bucketName: string,
-        objName: string,
-        params: ObjectMDOperationParams,
-        log: werelogs.Logger,
-        cb: ArsenalCallback<void>,
-        originOp = 's3:ObjectRemoved:Delete',
-        traceContext?: ObjectMDData['traceContext'],
-    ) {
-        const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
-        this.internalDeleteObject(c, bucketName, versionKey, {}, undefined, originOp, traceContext, log, err => {
-            if (err) {
-                if (err.is.NoSuchKey) {
-                    log.error('deleteObjectVerNotMaster: unable to find target object to delete', {
+                return cb(err);
+            }
+            // the deleted version was not the latest one, or the object is
+            // left without a master
+            if (
+                latest!.versionId! < params.versionId! ||
+                (latest!.isDeleteMarker && params.vFormat === BUCKET_VERSIONS.v1)
+            ) {
+                return cb(null);
+            }
+            const masterKey = formatMasterKey(objName, params.vFormat);
+            const _vid = generateVersionId(this.instanceId, this.replicationGroupId);
+            // a master put in the meantime holds a newer version
+            c.updateOne(
+                { _id: masterKey },
+                { $setOnInsert: { 'value.isPHD': true, 'value.versionId': _vid } },
+                { upsert: true },
+            )
+                .then(result => {
+                    if (result.upsertedCount) {
+                        setTimeout(() => {
+                            this.asyncRepair(c, bucketName, objName, { versionId: _vid }, params.vFormat, log);
+                        }, ASYNC_REPAIR_TIMEOUT);
+                    }
+                    return cb(null);
+                })
+                .catch(err => {
+                    log.error('restoreAbsentMaster: error writing placeholder master', {
                         error: err.message,
                         bucket: bucketName,
                         key: objName,
                     });
-                    return cb(errors.NoSuchKey);
-                }
-                log.error('deleteObjectVerNotMaster: error deleting object with no version', {
-                    error: err.message,
-                    bucket: bucketName,
-                    key: objName,
+                    return cb(errors.InternalError);
                 });
-                return cb(errors.InternalError);
-            }
-            return cb(null);
+            return undefined;
         });
     }
 
     /**
-     * Delete object when versioning is enabled. We first find the
-     * master, if it is already a PHD we have a special processing,
-     * then we check if it matches the master versionId in such case
-     * we will create a PHD, otherwise we delete it
+     * Delete a version when versioning is enabled.
+     *
+     * A single ordered bulkWrite turns the master into a placeholder (PHD)
+     * when it holds the version, then deletes the version. The placeholder is
+     * then deleted or repaired, see deleteOrRepairPHD. A master holding another
+     * version is left untouched: the version is not the latest one. An absent
+     * master may have to be restored, see restoreAbsentMaster.
      * @param {Object} c collection
      * @param {String} bucketName bucket name
      * @param {String} objName object name
@@ -2459,65 +2394,69 @@ class MongoClientInterface {
         traceContext?: ObjectMDData['traceContext'],
     ) {
         const masterKey = formatMasterKey(objName, params.vFormat);
-        async.waterfall(
-            [
-                next => {
-                    // find the master version
-                    c.findOne(
-                        {
-                            _id: masterKey,
-                            ...NOT_DELETED_FILTER,
-                        },
-                        {},
-                    )
-                        .then(mst => next(null, mst))
-                        .catch(err => {
-                            log.error('deleteObjectVer: error deleting versioned object', {
-                                error: err.message,
-                                bucket: bucketName,
-                                key: objName,
-                            });
-                            return cb(errors.InternalError);
-                        });
-                },
-                (mst, next) => {
-                    // without a master (either object non existent or last version is a
-                    // delete marker) the master is the latest localized version
-                    if (!mst) {
-                        return this.isLatestLocalizedVersion(c, objName, params.versionId, params.vFormat, log, next);
-                    }
-                    return next(null, mst.value.isPHD || mst.value.versionId === params.versionId);
-                },
-                (isMaster, next) => {
-                    if (isMaster) {
-                        return this.deleteObjectVerMaster(
-                            c,
-                            bucketName,
-                            objName,
-                            params,
-                            log,
-                            next,
-                            originOp,
-                            traceContext,
-                        );
-                    }
-                    return this.deleteObjectVerNotMaster(
+        const versionKey = formatVersionKey(objName, params.versionId, params.vFormat);
+        const _vid = generateVersionId(this.instanceId, this.replicationGroupId);
+        // shared by the version and placeholder deletes, whose events are
+        // matched against each other downstream
+        const token = uuidv4();
+        const operations: ClientBulkWriteModel<ObjectNamespaces>[] = [
+            placeholderMasterOperation(c.namespace, masterKey, params.versionId!, _vid),
+            markObjectDeletedOperation(c.namespace, versionKey, {}, token, originOp, traceContext),
+            {
+                name: 'deleteOne',
+                namespace: c.namespace,
+                filter: { '_id': versionKey, 'value.deleted': token },
+            },
+        ];
+        // a single ordered command: the version is only deleted once the
+        // placeholder is in place
+        this.client.bulkWrite<ObjectNamespaces>(operations, { ordered: true, verboseResults: true }).then(
+            result => {
+                const master = result.updateResults?.get(0);
+                // a version marked by this call must have been deleted
+                const marked = result.updateResults?.get(1)?.matchedCount;
+                const deleted = result.deleteResults?.get(2)?.deletedCount;
+                if (marked && !deleted) {
+                    log.error('deleteObjectVer: marked version was not deleted', {
+                        bucket: bucketName,
+                        key: objName,
+                    });
+                    return cb(errors.InternalError);
+                }
+                if (master?.modifiedCount) {
+                    // a version not found is expected behind the master, as the
+                    // null version of a versioning suspended bucket may only
+                    // live in the master
+                    return this.deleteOrRepairPHD(
                         c,
                         bucketName,
                         objName,
-                        params,
-                        log,
-                        next,
+                        { versionId: _vid },
+                        params.vFormat,
+                        token,
                         originOp,
                         traceContext,
+                        log,
+                        cb,
                     );
-                },
-            ],
-            (err: ArsenalError | null | undefined) => {
-                if (err) {
-                    return cb(err);
                 }
-                return cb(null);
+                if (!marked) {
+                    return cb(errors.NoSuchKey);
+                }
+                if (master?.matchedCount) {
+                    return cb(null);
+                }
+                return this.restoreAbsentMaster(c, bucketName, objName, params, log, cb);
+            },
+            err => {
+                // operations following a failed one are not run: the placeholder
+                // may be left in place over a version that was not deleted
+                log.error('deleteObjectVer: error deleting the object', {
+                    error: err.message,
+                    bucket: bucketName,
+                    key: objName,
+                });
+                return cb(errors.InternalError);
             },
         );
     }
