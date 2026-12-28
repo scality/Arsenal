@@ -6,7 +6,7 @@ import { FilterState, FilterReturnValue } from './delimiter';
 
 const Version = require('../../versioning/Version').Version;
 const VSConst = require('../../versioning/constants').VersioningConstants;
-const { inc, FILTER_END, FILTER_ACCEPT, FILTER_SKIP, SKIP_NONE } = require('./tools');
+const { inc, compareDbKeys, FILTER_END, FILTER_ACCEPT, FILTER_SKIP, SKIP_NONE } = require('./tools');
 
 const VID_SEP = VSConst.VersionId.Separator;
 const { DbPrefixes, BucketVersioningKeyFormat } = VSConst;
@@ -141,12 +141,12 @@ export class DelimiterVersions extends Extension {
             const commonPrefix = this.getCommonPrefix(this.keyMarker);
             if (commonPrefix) {
                 const afterPrefix = inc(commonPrefix);
-                if (!params.gte || afterPrefix > params.gte) {
+                if (!params.gte || compareDbKeys(afterPrefix, params.gte) > 0) {
                     params.gte = afterPrefix;
                 }
             }
         }
-        if (this.keyMarker && (!params.gte || this.keyMarker >= params.gte)) {
+        if (this.keyMarker && (!params.gte || compareDbKeys(this.keyMarker, params.gte) >= 0)) {
             delete params.gte;
             if (this.versionIdMarker) {
                 // start from the beginning of versions so we can
@@ -215,7 +215,7 @@ export class DelimiterVersions extends Extension {
     compareObjects(masterObj, versionObj) {
         const masterKey = masterObj.key.slice(DbPrefixes.Master.length);
         const versionKey = versionObj.key.slice(DbPrefixes.Version.length);
-        return masterKey < versionKey ? -1 : 1;
+        return compareDbKeys(masterKey, versionKey) < 0 ? -1 : 1;
     }
 
     /**

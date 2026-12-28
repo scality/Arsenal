@@ -5,6 +5,7 @@ const assert = require('assert');
 const DelimiterOrphanDeleteMarker =
     require('../../../../lib/algos/list/delimiterOrphanDeleteMarker').DelimiterOrphanDeleteMarker;
 const { FILTER_ACCEPT, FILTER_END, inc } = require('../../../../lib/algos/list/tools');
+const { orderMismatchKeys, listV1 } = require('./listV1');
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const { DbPrefixes } = VSConst;
 
@@ -1014,5 +1015,22 @@ describe('DelimiterOrphanDeleteMarker over PHD master keys', () => {
             assert.deepStrictEqual(listedKeys, ['banana']);
             assert.strictEqual(pages.length, 3);
         });
+    });
+});
+
+describe('DelimiterOrphanDeleteMarker synchronized listing of M and V prefixes in v1 format', () => {
+    it('should not list a noncurrent delete marker following a null master', async () => {
+        const date = '1970-01-01T00:00:00.001Z';
+        const nullMaster = JSON.stringify({ versionId: 'v1', 'last-modified': date, isNull: true });
+        const noncurrentDM = JSON.stringify({ versionId: 'v2', 'last-modified': date, isDeleteMarker: true });
+        const other = JSON.stringify({ versionId: 'v3', 'last-modified': date });
+        const dbEntries = [
+            { key: `${DbPrefixes.Master}${orderMismatchKeys.dbFirst}`, value: nullMaster },
+            { key: `${DbPrefixes.Master}${orderMismatchKeys.dbSecond}`, value: other },
+            { key: `${DbPrefixes.Version}${orderMismatchKeys.dbFirst}${VID_SEP}v2`, value: noncurrentDM },
+            { key: `${DbPrefixes.Version}${orderMismatchKeys.dbSecond}${VID_SEP}v3`, value: other },
+        ];
+        const result = await listV1(DelimiterOrphanDeleteMarker, dbEntries, {}, fakeLogger);
+        assert.deepStrictEqual(result, EmptyResult);
     });
 });

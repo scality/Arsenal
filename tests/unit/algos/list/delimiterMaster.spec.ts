@@ -10,6 +10,7 @@ import {
 } from '../../../../lib/algos/list/delimiterMaster';
 const { FILTER_ACCEPT, FILTER_SKIP, FILTER_END, SKIP_NONE, inc } = require('../../../../lib/algos/list/tools');
 import { default as GapSet, GapSetEntry } from '../../../../lib/algos/cache/GapSet';
+const { orderMismatchKeys } = require('./listV1');
 import { GapCacheInterface } from '../../../../lib/algos/cache/GapCache';
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const Version = require('../../../../lib/versioning/Version').Version;
@@ -59,6 +60,27 @@ function getListingKey(key, vFormat) {
                 assert.strictEqual(delimiter.skipping(), SKIP_NONE);
             },
         );
+
+        [undefined, '/'].forEach(delimiter => {
+            it(`should compare marker and prefix in database order (delimiter=${delimiter})`, () => {
+                const { dbFirst, dbSecond } = orderMismatchKeys;
+                const genMDParams = params =>
+                    new DelimiterMaster({ delimiter, ...params }, fakeLogger, vFormat).genMDParams();
+
+                // marker before the prefix: list the whole prefix
+                assert.deepStrictEqual(genMDParams({ prefix: dbSecond, marker: `${dbFirst}/a` }), {
+                    gte: getListingKey(dbSecond, vFormat),
+                    lt: getListingKey(inc(dbSecond), vFormat),
+                });
+                // marker after the prefix: nothing to list
+                assert.deepStrictEqual(genMDParams({ prefix: dbFirst, marker: `${dbSecond}/a` }), {
+                    ...(delimiter
+                        ? { gte: getListingKey(`${dbSecond}0`, vFormat) }
+                        : { gt: getListingKey(`${dbSecond}/a`, vFormat) }),
+                    lt: getListingKey(inc(dbFirst), vFormat),
+                });
+            });
+        });
 
         it('should accept a master version', () => {
             const delimiter = new DelimiterMaster({}, fakeLogger, vFormat);
