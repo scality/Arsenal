@@ -1,4 +1,4 @@
-import { OrderedSet } from '@js-sdsl/ordered-set';
+import DbKeySet from './DbKeySet';
 import { default as GapSet, GapSetEntry } from './GapSet';
 
 // the API is similar but is not strictly a superset of GapSetInterface
@@ -17,14 +17,14 @@ export interface GapCacheInterface {
 
 class GapCacheUpdateSet {
     newGaps: GapSet;
-    updatedKeys: OrderedSet<string>;
+    updatedKeys: DbKeySet;
 
     constructor(maxGapWeight: number) {
         this.newGaps = new GapSet(maxGapWeight);
-        this.updatedKeys = new OrderedSet();
+        this.updatedKeys = new DbKeySet();
     }
 
-    addUpdateBatch(updatedKeys: OrderedSet<string>): void {
+    addUpdateBatch(updatedKeys: DbKeySet): void {
         this.updatedKeys.union(updatedKeys);
     }
 }
@@ -229,19 +229,15 @@ export default class GapCache implements GapCacheInterface {
      * Remove gaps that overlap with a given set of keys. Used to
      * invalidate gaps when keys are inserted or deleted.
      *
-     * @param {OrderedSet<string> | string[]} overlappingKeys - remove gaps that
+     * @param {DbKeySet | string[]} overlappingKeys - remove gaps that
      * overlap with any of this set of keys
      * @return {number} - how many gaps were removed from the exposed
      * gaps only (overlapping gaps not yet exposed are also invalidated
      * but are not accounted for in the returned value)
      */
-    removeOverlappingGaps(overlappingKeys: OrderedSet<string> | string[]): number {
-        let overlappingKeysSet;
-        if (Array.isArray(overlappingKeys)) {
-            overlappingKeysSet = new OrderedSet(overlappingKeys);
-        } else {
-            overlappingKeysSet = overlappingKeys;
-        }
+    removeOverlappingGaps(overlappingKeys: DbKeySet | string[]): number {
+        const overlappingKeysSet =
+            overlappingKeys instanceof DbKeySet ? overlappingKeys : new DbKeySet(overlappingKeys);
         this._stagingUpdates.addUpdateBatch(overlappingKeysSet);
         return this._exposedGaps.removeOverlappingGaps(overlappingKeysSet);
     }

@@ -1,5 +1,6 @@
-import { OrderedSet } from '@js-sdsl/ordered-set';
+import DbKeySet from '../../../../lib/algos/cache/DbKeySet';
 import GapSet from '../../../../lib/algos/cache/GapSet';
+const { orderMismatchKeys } = require('../list/listV1');
 
 function genRandomKey(): string {
     const CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -47,6 +48,7 @@ function shuffleArray(array) {
 }
 
 describe('GapSet', () => {
+    const { dbFirst, dbSecond } = orderMismatchKeys;
     const INITIAL_GAPSET = [
         { firstKey: 'bar', lastKey: 'baz', weight: 10 },
         { firstKey: 'qux', lastKey: 'quz', weight: 20 },
@@ -404,6 +406,22 @@ describe('GapSet', () => {
                 { firstKey: 'rat', lastKey: 'yak', weight: 30 },
             ]);
         });
+
+        it('should set a gap between keys in database order only', () => {
+            const emptyGapSet = new GapSet(100);
+            emptyGapSet.setGap(dbFirst, dbSecond, 10);
+            expect(emptyGapSet.toArray()).toEqual([{ firstKey: dbFirst, lastKey: dbSecond, weight: 10 }]);
+        });
+
+        it('should sort gaps in database order', () => {
+            const emptyGapSet = new GapSet(100);
+            emptyGapSet.setGap(dbSecond, `${dbSecond}1`, 10);
+            emptyGapSet.setGap(dbFirst, `${dbFirst}1`, 10);
+            expect(emptyGapSet.toArray()).toEqual([
+                { firstKey: dbFirst, lastKey: `${dbFirst}1`, weight: 10 },
+                { firstKey: dbSecond, lastKey: `${dbSecond}1`, weight: 10 },
+            ]);
+        });
     });
 
     describe('GapSet::removeOverlappingGaps()', () => {
@@ -413,8 +431,8 @@ describe('GapSet', () => {
                 expect(nRemoved).toEqual(0);
                 expect(gapSet.toArray()).toEqual(INITIAL_GAPSET);
             });
-            it('passed in a OrderedSet: should not remove any gap', () => {
-                const nRemoved = gapSet.removeOverlappingGaps(new OrderedSet());
+            it('passed in a DbKeySet: should not remove any gap', () => {
+                const nRemoved = gapSet.removeOverlappingGaps(new DbKeySet());
                 expect(nRemoved).toEqual(0);
                 expect(gapSet.toArray()).toEqual(INITIAL_GAPSET);
             });
@@ -486,6 +504,14 @@ describe('GapSet', () => {
                     { firstKey: 'quz', lastKey: 'rat', weight: 25 },
                     { firstKey: 'rat', lastKey: 'yak', weight: 30 },
                 ]);
+            });
+
+            it('should remove a gap if the key overlaps in database order only', () => {
+                const mismatchGapSet = new GapSet(100);
+                mismatchGapSet.setGap('a', dbSecond, 10);
+                const nRemoved = mismatchGapSet.removeOverlappingGaps([dbFirst]);
+                expect(nRemoved).toEqual(1);
+                expect(mismatchGapSet.toArray()).toEqual([]);
             });
         });
 
@@ -606,11 +632,19 @@ describe('GapSet', () => {
                     // { firstKey: 'rat', lastKey: 'yak', weight: 30 },
                 ]);
             });
+
+            it('should remove a gap if the second key overlaps in database order only', () => {
+                const mismatchGapSet = new GapSet(100);
+                mismatchGapSet.setGap('a', dbSecond, 10);
+                const nRemoved = mismatchGapSet.removeOverlappingGaps(['0', dbFirst, `${dbSecond}1`]);
+                expect(nRemoved).toEqual(1);
+                expect(mismatchGapSet.toArray()).toEqual([]);
+            });
         });
 
-        describe('with a OrderedSet of three keys as parameter', () => {
+        describe('with a DbKeySet of three keys as parameter', () => {
             it('should remove a single gap if only median key overlaps with gap', () => {
-                const nRemoved = gapSet.removeOverlappingGaps(new OrderedSet(['ape', 'bat', 'cow']));
+                const nRemoved = gapSet.removeOverlappingGaps(new DbKeySet(['ape', 'bat', 'cow']));
                 expect(nRemoved).toEqual(1);
                 expect(gapSet.toArray()).toEqual([
                     // removed: { firstKey: 'bar', lastKey: 'baz', weight: 10 },
@@ -847,6 +881,13 @@ describe('GapSet', () => {
         it('should return a coalesced gap from chained gaps that contain [minKey, maxKey] strictly', async () => {
             const gap = await gapSetWithChain.lookupGap('bog', 'dog');
             expect(gap).toEqual({ firstKey: 'baz', lastKey: 'yak', weight: 90 });
+        });
+
+        it('should not return a gap that overlaps with minKey in JS order only', async () => {
+            const mismatchGapSet = new GapSet(100);
+            mismatchGapSet.setGap('a', dbFirst, 10);
+            const gap = await mismatchGapSet.lookupGap(dbSecond);
+            expect(gap).toBeNull();
         });
     });
 });

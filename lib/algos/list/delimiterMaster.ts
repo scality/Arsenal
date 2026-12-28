@@ -10,7 +10,7 @@ import {
 const Version = require('../../versioning/Version').Version;
 const VSConst = require('../../versioning/constants').VersioningConstants;
 const { BucketVersioningKeyFormat } = VSConst;
-const { FILTER_ACCEPT, FILTER_SKIP, FILTER_END, inc } = require('./tools');
+const { FILTER_ACCEPT, FILTER_SKIP, FILTER_END, inc, compareDbKeys } = require('./tools');
 
 import { GapSetEntry } from '../cache/GapSet';
 import { GapCacheInterface } from '../cache/GapCache';
@@ -328,8 +328,8 @@ export class DelimiterMaster extends Delimiter {
         }
         if (this._gapCaching.state === GapCachingState.GapCached) {
             const { gapCached } = this._gapCaching;
-            if (key >= gapCached.firstKey) {
-                if (key <= gapCached.lastKey) {
+            if (compareDbKeys(key, gapCached.firstKey) >= 0) {
+                if (compareDbKeys(key, gapCached.lastKey) <= 0) {
                     // we are inside the last looked up cached gap: transition to
                     // 'SkippingGapV0' state
                     this.setState(<DelimiterMasterFilterState_SkippingGapV0>{
@@ -465,7 +465,7 @@ export class DelimiterMaster extends Delimiter {
 
     keyHandler_SkippingGapV0(key: string, value: string): FilterReturnValue {
         const { gapCache, gapCached } = <GapCachingInfo_GapCached>this._gapCaching;
-        if (key <= gapCached.lastKey) {
+        if (compareDbKeys(key, gapCached.lastKey) <= 0) {
             return FILTER_SKIP;
         }
         this._gapCaching = {

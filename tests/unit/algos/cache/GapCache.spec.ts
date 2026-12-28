@@ -1,4 +1,5 @@
 import GapCache from '../../../../lib/algos/cache/GapCache';
+const { orderMismatchKeys } = require('../list/listV1');
 
 describe('GapCache', () => {
     let gapCache;
@@ -247,5 +248,25 @@ describe('GapCache', () => {
         expect(gapCache.size).toEqual(gapCache.maxGaps);
         // the gaps should correspond to the original array
         expect(gapCache.toArray()).toEqual(gapsArray);
+    });
+
+    it('should not expose a gap overlapping with an updated key in database order', async () => {
+        const { dbFirst, dbSecond } = orderMismatchKeys;
+        gapCache.setGap('a', dbSecond, 10);
+        gapCache.setGap(`${dbSecond}1`, `${dbSecond}3`, 10);
+        gapCache.removeOverlappingGaps([dbFirst, `${dbSecond}4`]);
+        // wait until the remaining gap is exposed
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(gapCache.toArray()).toEqual([{ firstKey: `${dbSecond}1`, lastKey: `${dbSecond}3`, weight: 10 }]);
+    });
+
+    it('should remove an exposed gap overlapping with an updated key in database order', async () => {
+        const { dbFirst, dbSecond } = orderMismatchKeys;
+        gapCache.setGap('a', dbSecond, 10);
+        // wait until the gap is exposed
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(gapCache.size).toEqual(1);
+        expect(gapCache.removeOverlappingGaps(['0', dbFirst, `${dbSecond}1`])).toEqual(1);
+        expect(gapCache.size).toEqual(0);
     });
 });
