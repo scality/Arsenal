@@ -472,8 +472,12 @@ export class DelimiterMaster extends Delimiter {
             state: GapCachingState.UnknownGap,
             gapCache,
         };
+        // the gap may end in the middle of the versions of a key, in which case
+        // the remaining versions of that key still have to be skipped
+        const versionIdIndex = key.indexOf(VID_SEP);
         this.setState(<DelimiterMasterFilterState_SkippingVersionsV0>{
             id: DelimiterMasterFilterStateId.SkippingVersionsV0,
+            masterKey: versionIdIndex === -1 ? key : key.slice(0, versionIdIndex),
         });
         // Start a gap with weight=0 from the latest skippable key. This will
         // allow to extend the gap just skipped with a chained gap in case
