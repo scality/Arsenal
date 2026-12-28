@@ -6,7 +6,7 @@
     },
     "config": {
         "mongodbMemoryServer": {
-            "version": "8.0.30"
+            "version": "9.0.9"
         }
     },
     "description": "Common utilities for the S3 project components",
@@ -91,7 +91,7 @@
         "eslint": "^10.14.0",
         "eslint-plugin-jest": "^29.17.0",
         "jest": "^29.7.0",
-        "mongodb-memory-server": "^10.2.3",
+        "mongodb-memory-server": "^12.1.0",
         "nodemon": "^3.1.10",
         "nyc": "^18.0.0",
         "prettier": "^3.8.3",
