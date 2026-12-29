@@ -1570,6 +1570,29 @@ describe('DelimiterMaster listing algorithm: gap caching and lookup', () => {
         expect(gapCache.toArray()).toEqual([]);
     });
 
+    it('should skip the remaining versions of the current key after skipping a cached gap', async () => {
+        const listing = new DelimiterMaster({}, fakeLogger, 'v0');
+        // the gap ends in the middle of the versions of "pre/0003"
+        const gapsArray = [{ firstKey: 'pre/0002', lastKey: `pre/0003${VID_SEP}v100`, weight: 5 }];
+        const gapCache = GapCacheAsSet.createFromArray(gapsArray, 100);
+        listing.refreshGapCache(gapCache);
+
+        let resumeState = filterEntries(listing, 'Vv D', 'as a');
+        // wait until the lookup completes (should happen in the next
+        // event loop iteration so always quicker than a non-immediate timer)
+        await new Promise(resolve => setTimeout(resolve, 1));
+
+        resumeState = filterEntries(listing, 'dv Dd', 'ss ss', resumeState);
+        expect(listing.state.id).toEqual(DelimiterMasterFilterStateId.SkippingGapV0);
+        expect(listing.skippingBase()).toEqual(`pre/0003${VID_SEP}v100`);
+
+        // the next version of "pre/0003" is past the gap: the listing should now
+        // be skipping the remaining versions of that key
+        filterEntries(listing, 'v', 's', resumeState);
+        expect(listing.state.id).toEqual(DelimiterMasterFilterStateId.SkippingVersionsV0);
+        expect(listing.skippingBase()).toEqual(`pre/0003${inc(VID_SEP)}`);
+    });
+
     it('should ignore gap with 0 listed key in it (e.g. due to skipping a prefix)', async () => {
         const listing = new DelimiterMaster({}, fakeLogger, 'v0');
         const gapsArray = [{ firstKey: 'pre/0004/a', lastKey: 'pre/0004/b', weight: 10 }];
