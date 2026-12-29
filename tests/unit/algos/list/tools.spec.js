@@ -2,7 +2,8 @@
 
 const assert = require('assert');
 
-const { checkLimit, inc, listingParamsMasterKeysV0ToV1 } = require('../../../../lib/algos/list/tools');
+const { checkLimit, inc, compareDbKeys, listingParamsMasterKeysV0ToV1 } = require('../../../../lib/algos/list/tools');
+const { orderMismatchKeys } = require('./listV1');
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const { DbPrefixes } = VSConst;
 
@@ -99,5 +100,15 @@ describe('listingParamsMasterKeysV0ToV1', () => {
             const converted = listingParamsMasterKeysV0ToV1(v0params);
             assert.deepStrictEqual(converted, v1params);
         });
+    });
+});
+
+describe('compareDbKeys function', () => {
+    const { dbFirst, dbSecond } = orderMismatchKeys;
+
+    it('should compare keys in database order', () => {
+        assert(compareDbKeys(dbFirst, dbSecond) < 0);
+        assert(compareDbKeys(dbSecond, dbFirst) > 0);
+        assert.strictEqual(compareDbKeys(dbFirst, dbFirst), 0);
     });
 });

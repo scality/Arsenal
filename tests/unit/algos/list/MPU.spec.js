@@ -6,6 +6,8 @@ const werelogs = require('werelogs').Logger;
 
 const logger = new werelogs('listMpuTest');
 const performListing = require('../../../utils/performListing');
+const { inc } = require('../../../../lib/algos/list/tools');
+const { orderMismatchKeys } = require('./listV1');
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const { DbPrefixes } = VSConst;
 
@@ -189,6 +191,28 @@ describe('Multipart Uploads listing algorithm', () => {
         it(`should perform a vFormat=${vFormat} listing of all keys`, () => {
             const listingResult = performListing(dbListing, MultipartUploads, listingParams, logger, vFormat);
             assert.deepStrictEqual(listingResult, expectedResult);
+        });
+
+        it(`should compare marker and prefix in database order (vFormat=${vFormat})`, () => {
+            const { dbFirst, dbSecond } = orderMismatchKeys;
+            const dbPrefix = `${vFormat === 'v1' ? DbPrefixes.Master : ''}${overviewPrefix}`;
+            const genMDParams = (prefix, keyMarker) =>
+                new MultipartUploads(
+                    { splitter, prefix: `${overviewPrefix}${prefix}`, keyMarker },
+                    logger,
+                    vFormat,
+                ).genMDParams();
+
+            // marker before the prefix: list the whole prefix
+            assert.deepStrictEqual(genMDParams(dbSecond, dbFirst), {
+                gte: `${dbPrefix}${dbSecond}`,
+                lt: `${dbPrefix}${inc(dbSecond)}`,
+            });
+            // marker after the prefix: nothing to list
+            assert.deepStrictEqual(genMDParams(dbFirst, dbSecond), {
+                gt: `${dbPrefix}${dbSecond}${inc(splitter)}`,
+                lt: `${dbPrefix}${inc(dbFirst)}`,
+            });
         });
 
         it(`should perform a vFormat=${vFormat} listing with delimiter`, () => {

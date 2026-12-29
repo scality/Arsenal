@@ -6,6 +6,7 @@ const { FILTER_ACCEPT, FILTER_SKIP, FILTER_END, SKIP_NONE, inc } = require('../.
 const Werelogs = require('werelogs').Logger;
 const logger = new Werelogs('listTest');
 const zpad = require('../../helpers').zpad;
+const { orderMismatchKeys, listV1, listAllPagesV1 } = require('./listV1');
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const Version = require('../../../../lib/versioning/Version').Version;
 const { generateVersionId } = require('../../../../lib/versioning/VersionID');
@@ -1057,6 +1058,28 @@ function getTestListing(mdParams, data, vFormat) {
             });
         });
 
+        [undefined, '/'].forEach(delimiter => {
+            it(`should compare marker and prefix in database order (delimiter=${delimiter})`, () => {
+                const { dbFirst, dbSecond } = orderMismatchKeys;
+                const genMDParams = params =>
+                    [new DelimiterVersions({ delimiter, ...params }, logger, vFormat).genMDParams()].flat();
+                const dbPrefixes = vFormat === 'v1' ? [DbPrefixes.Master, DbPrefixes.Version] : [''];
+
+                // marker before the prefix: list the whole prefix
+                assert.deepStrictEqual(
+                    genMDParams({ prefix: dbSecond, keyMarker: `${dbFirst}/a` }),
+                    dbPrefixes.map(p => ({ gte: `${p}${dbSecond}`, lt: `${p}${inc(dbSecond)}` })),
+                );
+                // marker after the prefix: nothing to list
+                const afterMarker = delimiter ? { gte: `${dbSecond}0` } : { gt: `${dbSecond}/a${inc(VID_SEP)}` };
+                const [[bound, key]] = Object.entries(afterMarker);
+                assert.deepStrictEqual(
+                    genMDParams({ prefix: dbFirst, keyMarker: `${dbSecond}/a` }),
+                    dbPrefixes.map(p => ({ [bound]: `${p}${key}`, lt: `${p}${inc(dbFirst)}` })),
+                );
+            });
+        });
+
         it('skipping() should return SKIP_NONE when NextMarker is undefined', () => {
             const delimiter = new DelimiterVersions({ delimiter: '/' }, logger, vFormat);
 
@@ -1804,6 +1827,51 @@ describe('DelimiterVersions PHD master handling stays inert', () => {
             assert.deepStrictEqual(result.Versions, [{ key: 'key1', versionId: 'foo', value: foo }]);
             assert.strictEqual(result.NextKeyMarker, 'key1');
             assert.strictEqual(result.NextVersionIdMarker, 'foo');
+        });
+    });
+});
+
+describe('DelimiterVersions synchronized listing of M and V prefixes in v1 format', () => {
+    const versionedObjects = [
+        { key: `${DbPrefixes.Master}${orderMismatchKeys.dbFirst}`, value: bar },
+        { key: `${DbPrefixes.Master}${orderMismatchKeys.dbSecond}`, value: qux },
+        { key: `${DbPrefixes.Version}${orderMismatchKeys.dbFirst}${VID_SEP}bar`, value: bar },
+        { key: `${DbPrefixes.Version}${orderMismatchKeys.dbFirst}${VID_SEP}foo`, value: foo },
+        { key: `${DbPrefixes.Version}${orderMismatchKeys.dbSecond}${VID_SEP}qux`, value: qux },
+    ];
+    const versionedObjectsListing = [
+        { key: orderMismatchKeys.dbFirst, versionId: 'bar', value: bar },
+        { key: orderMismatchKeys.dbFirst, versionId: 'foo', value: foo },
+        { key: orderMismatchKeys.dbSecond, versionId: 'qux', value: qux },
+    ];
+
+    it('should not list a delete marker before the master key of a preceding object', async () => {
+        const dbEntries = [
+            { key: `${DbPrefixes.Master}${orderMismatchKeys.dbFirst}`, value: foo },
+            { key: `${DbPrefixes.Version}${orderMismatchKeys.dbSecond}${VID_SEP}bar`, value: barDM },
+        ];
+        const result = await listV1(DelimiterVersions, dbEntries, {}, logger);
+        assert.deepStrictEqual(result, {
+            ...EmptyResult,
+            Versions: [
+                { key: orderMismatchKeys.dbFirst, versionId: 'foo', value: foo },
+                { key: orderMismatchKeys.dbSecond, versionId: 'bar', value: barDM },
+            ],
+        });
+    });
+
+    it('should not list the master version of an object twice, nor split its versions', async () => {
+        const result = await listV1(DelimiterVersions, versionedObjects, {}, logger);
+        assert.deepStrictEqual(result, { ...EmptyResult, Versions: versionedObjectsListing });
+    });
+
+    [1, 2, 3].forEach(maxKeys => {
+        it(`should list each version once across pages with maxKeys=${maxKeys}`, async () => {
+            const pages = await listAllPagesV1(DelimiterVersions, versionedObjects, { maxKeys }, logger);
+            assert.deepStrictEqual(
+                pages.flatMap(page => page.Versions),
+                versionedObjectsListing,
+            );
         });
     });
 });
