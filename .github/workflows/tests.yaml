@@ -70,6 +70,7 @@ jobs:
           - 8.0.30
           - 8.2.12
           - 8.3.9
+          - 9.0.9
     env:
       # set for the whole job so that the install hook already fetches the
       # right binary: downloading it from within a test trips its timeouts
