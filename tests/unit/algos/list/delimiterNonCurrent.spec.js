@@ -3,7 +3,8 @@
 const assert = require('assert');
 
 const DelimiterNonCurrent = require('../../../../lib/algos/list/delimiterNonCurrent').DelimiterNonCurrent;
-const { FILTER_ACCEPT, FILTER_END } = require('../../../../lib/algos/list/tools');
+const { compareDbKeys, FILTER_ACCEPT, FILTER_END } = require('../../../../lib/algos/list/tools');
+const { orderMismatchKeys, listV1 } = require('./listV1');
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const { DbPrefixes } = VSConst;
 
@@ -651,10 +652,10 @@ describe('DelimiterNonCurrent over PHD master keys', () => {
                 );
                 const params = delimiter.genMDParams();
                 for (const entry of keyspace) {
-                    if (params.gt !== undefined && entry.key <= params.gt) {
+                    if (params.gt !== undefined && compareDbKeys(entry.key, params.gt) <= 0) {
                         continue;
                     }
-                    if (params.gte !== undefined && entry.key < params.gte) {
+                    if (params.gte !== undefined && compareDbKeys(entry.key, params.gte) < 0) {
                         continue;
                     }
                     if (delimiter.filter(entry) === FILTER_END) {
@@ -762,5 +763,44 @@ describe('DelimiterNonCurrent over PHD master keys', () => {
             // the PHD master right above it
             assert(listedVersionIds.includes('kilo-v2'));
         });
+
+        it('should advance over PHD masters sorted after the last listed key in database order only', () => {
+            const date = '1970-01-01T00:00:00.001Z';
+            const { dbFirst, dbSecond } = orderMismatchKeys;
+            const lastKey = `${dbSecond}7`;
+            const keyspace = [
+                { key: dbFirst, value: JSON.stringify({ 'versionId': 'v1', 'last-modified': date }) },
+                ...[1, 2, 3, 4, 5, 6].map(i => ({ key: `${dbSecond}${i}`, value: valuePHD })),
+                { key: lastKey, value: JSON.stringify({ 'versionId': 'v2', 'last-modified': date }) },
+                { key: `${lastKey}${VID_SEP}v3`, value: JSON.stringify({ 'versionId': 'v3', 'last-modified': date }) },
+            ];
+
+            const pages = crawlNonCurrentListing(keyspace, 3, 10);
+
+            const listed = pages
+                .flatMap(page => page.Contents)
+                .map(({ key, value }) => [key, JSON.parse(value).versionId]);
+            assert.deepStrictEqual(listed, [[lastKey, 'v3']]);
+        });
+    });
+});
+
+describe('DelimiterNonCurrent synchronized listing of M and V prefixes in v1 format', () => {
+    it('should list the noncurrent version following a null master', async () => {
+        const date = '1970-01-01T00:00:00.001Z';
+        const nullMaster = JSON.stringify({ 'versionId': 'v1', 'last-modified': date, 'isNull': true });
+        const noncurrent = JSON.stringify({ 'versionId': 'v2', 'last-modified': date });
+        const other = JSON.stringify({ 'versionId': 'v3', 'last-modified': date });
+        const dbEntries = [
+            { key: `${DbPrefixes.Master}${orderMismatchKeys.dbFirst}`, value: nullMaster },
+            { key: `${DbPrefixes.Master}${orderMismatchKeys.dbSecond}`, value: other },
+            { key: `${DbPrefixes.Version}${orderMismatchKeys.dbFirst}${VID_SEP}v2`, value: noncurrent },
+            { key: `${DbPrefixes.Version}${orderMismatchKeys.dbSecond}${VID_SEP}v3`, value: other },
+        ];
+        const result = await listV1(DelimiterNonCurrent, dbEntries, {}, fakeLogger);
+        assert.deepStrictEqual(
+            result.Contents.map(({ key, value }) => ({ key, versionId: JSON.parse(value).versionId })),
+            [{ key: orderMismatchKeys.dbFirst, versionId: 'v2' }],
+        );
     });
 });

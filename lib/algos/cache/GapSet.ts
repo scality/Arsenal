@@ -1,5 +1,7 @@
 import assert from 'assert';
 import { OrderedSet } from '@js-sdsl/ordered-set';
+import DbKeySet from './DbKeySet';
+const { compareDbKeys } = require('../list/tools');
 
 export type GapSetEntry = {
     firstKey: string;
@@ -35,7 +37,7 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
      */
     constructor(maxWeight: number) {
         this._gaps = new OrderedSet([], (left: GapSetEntry, right: GapSetEntry) =>
-            left.firstKey < right.firstKey ? -1 : left.firstKey > right.firstKey ? 1 : 0,
+            compareDbKeys(left.firstKey, right.firstKey),
         );
         this._maxWeight = maxWeight;
     }
@@ -65,7 +67,7 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
      * @return {GapSetEntry} - existing or new gap entry
      */
     setGap(firstKey: string, lastKey: string, weight: number): GapSetEntry {
-        assert(lastKey >= firstKey);
+        assert(compareDbKeys(lastKey, firstKey) >= 0);
 
         // Step 1/4: Find the closest left-overlapping gap, and either re-use it
         // or chain it with a new gap depending on the weights if it exists (otherwise
@@ -74,7 +76,7 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
         let curGap;
         if (curGapIt.isAccessible()) {
             curGap = curGapIt.pointer;
-            if (curGap.lastKey >= lastKey) {
+            if (compareDbKeys(curGap.lastKey, lastKey) >= 0) {
                 // return fully overlapping gap already cached
                 return curGap;
             }
@@ -82,14 +84,14 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
         let remainingWeight = weight;
         if (
             !curGap || // no previous gap
-            curGap.lastKey < firstKey || // previous gap not overlapping
+            compareDbKeys(curGap.lastKey, firstKey) < 0 || // previous gap not overlapping
             (curGap.lastKey === firstKey && // previous gap overlapping by one key...
                 curGap.weight + weight > this._maxWeight) // ...but we can't extend it
         ) {
             // create a new gap indexed by 'firstKey'
             curGap = { firstKey, lastKey: firstKey, weight: 0 };
             this._gaps.insert(curGap);
-        } else if (curGap.lastKey > firstKey && weight > this._maxWeight) {
+        } else if (compareDbKeys(curGap.lastKey, firstKey) > 0 && weight > this._maxWeight) {
             // previous gap is either fully or partially contained in the new gap
             // and cannot be extended: substract its weight from the total (heuristic
             // in case the previous gap doesn't start at 'firstKey', which is the
@@ -120,7 +122,7 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
             nextGap = nextGapIt.isAccessible() && nextGapIt.pointer;
             // stop the cleanup when no more gap or if the next gap is not fully
             // included in curGap
-            if (!nextGap || nextGap.lastKey > lastKey) {
+            if (!nextGap || compareDbKeys(nextGap.lastKey, lastKey) > 0) {
                 break;
             }
             this._gaps.eraseElementByIterator(nextGapIt);
@@ -136,14 +138,14 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
             // extend the existing gap by the full amount 'firstKey -> lastKey'
             curGap.lastKey = lastKey;
             curGap.weight += remainingWeight;
-        } else if (curGap.lastKey <= lastKey) {
+        } else if (compareDbKeys(curGap.lastKey, lastKey) <= 0) {
             curGap.lastKey = lastKey;
             curGap.weight = remainingWeight;
         }
 
         // Step 4/4: Find the closest right-overlapping gap, and if it exists, either merge
         // it or chain it with curGap depending on the weights.
-        if (nextGap && nextGap.firstKey <= lastKey) {
+        if (nextGap && compareDbKeys(nextGap.firstKey, lastKey) <= 0) {
             // nextGap overlaps with the new gap: check if we can merge it
             minMergedWeight += nextGap.weight;
             let mergedWeight;
@@ -175,16 +177,16 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
 
     /**
      * Remove gaps that overlap with one or more keys in a given array or
-     * OrderedSet. Used to invalidate gaps when keys are inserted or deleted.
+     * DbKeySet. Used to invalidate gaps when keys are inserted or deleted.
      *
-     * @param {OrderedSet<string> | string[]} overlappingKeys - remove gaps that overlap
+     * @param {DbKeySet | string[]} overlappingKeys - remove gaps that overlap
      * with any of this set of keys
      * @return {number} - how many gaps were removed
      */
-    removeOverlappingGaps(overlappingKeys: OrderedSet<string> | string[]): number {
+    removeOverlappingGaps(overlappingKeys: DbKeySet | string[]): number {
         // To optimize processing with a large number of keys and/or gaps, this function:
         //
-        // 1. converts the overlappingKeys array to a OrderedSet (if not already a OrderedSet)
+        // 1. converts the overlappingKeys array to a DbKeySet (if not already a DbKeySet)
         // 2. queries both the gaps set and the overlapping keys set in a loop, which allows:
         //    - skipping ranges of overlapping keys at once when there is no new overlapping gap
         //    - skipping ranges of gaps at once when there is no overlapping key
@@ -192,12 +194,8 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
         // This way, it is efficient when the number of non-overlapping gaps is large
         // (which is the most common case in practice).
 
-        let overlappingKeysSet;
-        if (Array.isArray(overlappingKeys)) {
-            overlappingKeysSet = new OrderedSet(overlappingKeys);
-        } else {
-            overlappingKeysSet = overlappingKeys;
-        }
+        const overlappingKeysSet =
+            overlappingKeys instanceof DbKeySet ? overlappingKeys : new DbKeySet(overlappingKeys);
         const firstKeyIt = overlappingKeysSet.begin();
         let currentKey = firstKeyIt.isAccessible() && firstKeyIt.pointer;
         let nRemoved = 0;
@@ -205,7 +203,7 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
             const closestGapIt = this._gaps.reverseUpperBound(<GapSetEntry>{ firstKey: currentKey });
             if (closestGapIt.isAccessible()) {
                 const closestGap = closestGapIt.pointer;
-                if (currentKey <= closestGap.lastKey) {
+                if (compareDbKeys(currentKey, closestGap.lastKey) <= 0) {
                     // currentKey overlaps closestGap: remove the gap
                     this._gaps.eraseElementByIterator(closestGapIt);
                     nRemoved += 1;
@@ -221,7 +219,7 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
             let currentKeyIt = overlappingKeysSet.reverseLowerBound(nextGap.lastKey);
             if (currentKeyIt.isAccessible()) {
                 currentKey = currentKeyIt.pointer;
-                if (currentKey >= nextGap.firstKey) {
+                if (compareDbKeys(currentKey, nextGap.firstKey) >= 0) {
                     // currentKey overlaps nextGap: remove the gap
                     this._gaps.eraseElementByIterator(nextGapIt);
                     nRemoved += 1;
@@ -292,12 +290,12 @@ export default class GapSet implements GapSetInterface, Iterable<GapSetEntry> {
         let firstGap: GapSetEntry | null = null;
         const minGapIt = this._gaps.reverseLowerBound(<GapSetEntry>{ firstKey: minKey });
         const minGap = minGapIt.isAccessible() && minGapIt.pointer;
-        if (minGap && minGap.lastKey >= minKey) {
+        if (minGap && compareDbKeys(minGap.lastKey, minKey) >= 0) {
             firstGap = minGap;
         } else {
             const maxGapIt = this._gaps.upperBound(<GapSetEntry>{ firstKey: minKey });
             const maxGap = maxGapIt.isAccessible() && maxGapIt.pointer;
-            if (maxGap && (maxKey === undefined || maxGap.firstKey <= maxKey)) {
+            if (maxGap && (maxKey === undefined || compareDbKeys(maxGap.firstKey, maxKey) <= 0)) {
                 firstGap = maxGap;
             }
         }

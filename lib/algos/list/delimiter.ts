@@ -1,7 +1,15 @@
 'use strict';
 
 const Extension = require('./Extension').default;
-const { inc, listingParamsMasterKeysV0ToV1, FILTER_END, FILTER_ACCEPT, FILTER_SKIP, SKIP_NONE } = require('./tools');
+const {
+    inc,
+    compareDbKeys,
+    listingParamsMasterKeysV0ToV1,
+    FILTER_END,
+    FILTER_ACCEPT,
+    FILTER_SKIP,
+    SKIP_NONE,
+} = require('./tools');
 const VSConst = require('../../versioning/constants').VersioningConstants;
 const { DbPrefixes, BucketVersioningKeyFormat } = VSConst;
 
@@ -145,12 +153,12 @@ export class Delimiter extends Extension {
             const commonPrefix = this.getCommonPrefix(this.marker);
             if (commonPrefix) {
                 const afterPrefix = inc(commonPrefix);
-                if (!params.gte || afterPrefix > params.gte) {
+                if (!params.gte || compareDbKeys(afterPrefix, params.gte) > 0) {
                     params.gte = afterPrefix;
                 }
             }
         }
-        if (this.marker && (!params.gte || this.marker >= params.gte)) {
+        if (this.marker && (!params.gte || compareDbKeys(this.marker, params.gte) >= 0)) {
             delete params.gte;
             params.gt = this.marker;
         }

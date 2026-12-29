@@ -10,6 +10,7 @@ import {
 } from '../../../../lib/algos/list/delimiterMaster';
 const { FILTER_ACCEPT, FILTER_SKIP, FILTER_END, SKIP_NONE, inc } = require('../../../../lib/algos/list/tools');
 import { default as GapSet, GapSetEntry } from '../../../../lib/algos/cache/GapSet';
+const { orderMismatchKeys } = require('./listV1');
 import { GapCacheInterface } from '../../../../lib/algos/cache/GapCache';
 const VSConst = require('../../../../lib/versioning/constants').VersioningConstants;
 const Version = require('../../../../lib/versioning/Version').Version;
@@ -54,6 +55,27 @@ function getListingKey(key, vFormat) {
             // When there is no NextMarker or NextContinuationToken, it should
             // return SKIP_NONE
             assert.strictEqual(delimiter.skipping(), SKIP_NONE);
+        });
+
+        [undefined, '/'].forEach(delimiter => {
+            it(`should compare marker and prefix in database order (delimiter=${delimiter})`, () => {
+                const { dbFirst, dbSecond } = orderMismatchKeys;
+                const genMDParams = params =>
+                    new DelimiterMaster({ delimiter, ...params }, fakeLogger, vFormat).genMDParams();
+
+                // marker before the prefix: list the whole prefix
+                assert.deepStrictEqual(genMDParams({ prefix: dbSecond, marker: `${dbFirst}/a` }), {
+                    gte: getListingKey(dbSecond, vFormat),
+                    lt: getListingKey(inc(dbSecond), vFormat),
+                });
+                // marker after the prefix: nothing to list
+                assert.deepStrictEqual(genMDParams({ prefix: dbFirst, marker: `${dbSecond}/a` }), {
+                    ...(delimiter
+                        ? { gte: getListingKey(`${dbSecond}0`, vFormat) }
+                        : { gt: getListingKey(`${dbSecond}/a`, vFormat) }),
+                    lt: getListingKey(inc(dbFirst), vFormat),
+                });
+            });
         });
 
         it('should accept a master version', () => {
@@ -1167,6 +1189,10 @@ function filterEntries(
 }
 
 describe('DelimiterMaster listing algorithm: gap caching and lookup', () => {
+    const { dbFirst, dbSecond } = orderMismatchKeys;
+    const deleted = JSON.stringify({ versionId: 'v1', isDeleteMarker: true });
+    const existing = JSON.stringify({ versionId: 'v1' });
+
     it('should not cache a gap of weight smaller than minGapWeight', () => {
         const listing = new DelimiterMaster({}, fakeLogger, 'v0');
         const gapCache = new GapCacheAsSet(100);
@@ -1581,5 +1607,43 @@ describe('DelimiterMaster listing algorithm: gap caching and lookup', () => {
         // mimic V1 listing of master prefix
         filterEntries(listing, 'V V', 'a a');
         expect(listing._gapBuilding.state).toEqual(GapBuildingState.Disabled);
+    });
+
+    it('should list an existing object following a cached gap in database order only', async () => {
+        const gapCache = new GapCacheAsSet(100);
+        gapCache.setGap('a', dbFirst, 10);
+        const listing = new DelimiterMaster({}, fakeLogger, 'v0');
+        listing.refreshGapCache(gapCache);
+
+        listing.filter({ key: 'a', value: deleted });
+        // wait for the asynchronous gap lookup
+        await new Promise(resolve => setTimeout(resolve, 1));
+        expect(listing.filter({ key: 'b', value: deleted })).toEqual(FILTER_SKIP);
+        listing.filter({ key: dbFirst, value: deleted });
+        listing.filter({ key: dbSecond, value: existing });
+        expect(listing.result().Contents.map(({ key }) => key)).toEqual([dbSecond]);
+    });
+
+    it('should skip over a cached gap including the listed key in database order only', async () => {
+        const gapCache = GapCacheAsSet.createFromArray([{ firstKey: 'a', lastKey: dbSecond, weight: 10 }], 100);
+        const listing = new DelimiterMaster({}, fakeLogger, 'v0');
+        listing.refreshGapCache(gapCache);
+
+        listing.filter({ key: 'a', value: deleted });
+        // wait for the asynchronous gap lookup
+        await new Promise(resolve => setTimeout(resolve, 1));
+        expect(listing.filter({ key: dbFirst, value: deleted })).toEqual(FILTER_SKIP);
+        expect(listing.skipping()).toEqual(dbSecond);
+    });
+
+    it('should cache a gap between keys in database order only', () => {
+        const gapCache = new GapCacheAsSet(100);
+        const listing = new DelimiterMaster({}, fakeLogger, 'v0');
+        listing.refreshGapCache(gapCache, 2);
+
+        listing.filter({ key: dbFirst, value: deleted });
+        listing.filter({ key: dbSecond, value: deleted });
+        listing.result();
+        expect(gapCache.toArray()).toEqual([{ firstKey: dbFirst, lastKey: dbSecond, weight: 2 }]);
     });
 });
