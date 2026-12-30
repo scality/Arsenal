@@ -182,3 +182,6 @@ export const maxBatchingConcurrentOperations = 5;
 
 /** For policy resource arn check we allow empty account ID to not break compatibility */
 export const policyArnAllowedEmptyAccountId = ['utapi', 'sur'];
+
+/** Name of the Prometheus counter of dropped log lines, shared by all S3 components */
+export const droppedLogLinesMetricName = 's3_dropped_log_lines_total';
